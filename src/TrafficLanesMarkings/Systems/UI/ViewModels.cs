@@ -270,6 +270,13 @@ namespace TrafficLanesMarkings.Systems.UI
         public int selectedEdgeIndex = -1;
         public RoadLineVM[] roadLines = Array.Empty<RoadLineVM>();
         public bool roadHasSettings;
+        // The road type's default for these lines: a readable name of the type ("" for none),
+        // whether lines follow a default of the city and one of a pack, and whether the road has
+        // line settings that can be made the city's default.
+        public string roadTypeName = "";
+        public bool typeDefaultCity;
+        public bool typeDefaultPack;
+        public bool canMakeTypeDefault;
         public int stretchApplied;
         public int stretchSkipped;
         public int stretchTick;
@@ -336,8 +343,12 @@ namespace TrafficLanesMarkings.Systems.UI
     public class RoadLineVM
     {
         public int rowIndex;
-        // -1 the game's own, -2 hidden, otherwise the MarkingStyle it is painted with.
+        // -1 the game's own, -2 hidden, -3 the road type's default, otherwise the MarkingStyle
+        // it is painted with.
         public int choice;
+        // The road type has a default for it, and which: -1, -2 or a MarkingStyle, as choice.
+        public bool hasTypeDefault;
+        public int typeChoice = -1;
         // Something is painted along it now.
         public bool painted;
     }

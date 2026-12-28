@@ -34,15 +34,20 @@ namespace TrafficLanesMarkings.Systems.City
     }
 
     /// <summary>What the last maintenance action did. <c>a</c> and <c>b</c> are its two
-    /// counts (see each action), <c>detail</c> a file path or the system's error text, and
-    /// <c>error</c> says what went wrong when <c>ok</c> is false: "noFile", "io", "format"
-    /// or, for a markings file, "markingsFormat" (the UI has the words for each).</summary>
+    /// counts (see each action), <c>types</c> and <c>typesSkipped</c> the road types whose
+    /// defaults a markings export wrote, an import added or a markings reset cleared, and
+    /// those the import left out,
+    /// <c>detail</c> a file path or the system's error text, and <c>error</c> says what went
+    /// wrong when <c>ok</c> is false: "noFile", "io", "format" or, for a markings file,
+    /// "markingsFormat" (the UI has the words for each).</summary>
     public struct MaintenanceResult
     {
         public MaintenanceAction action;
         public bool ok;
         public int a;
         public int b;
+        public int types;
+        public int typesSkipped;
         public string detail;
         public string error;
     }
@@ -67,10 +72,13 @@ namespace TrafficLanesMarkings.Systems.City
     /// so a large city is not rebuilt in one frame.
     ///
     /// Reset all markings resets every junction and road that has anything Copy takes
-    /// (MarkingClipboardUtils.CanCopy), as the panel's own reset button does for one.
+    /// (MarkingClipboardUtils.CanCopy), as the panel's own reset button does for one, and
+    /// clears the city's defaults per road type; those of packs stay.
     ///
     /// Export markings and Import markings are the same pair for what the marking editor
-    /// stores (<see cref="CityMarkings"/>), in a file of their own.
+    /// stores (<see cref="CityMarkings"/>), in a file of their own. The city's defaults per
+    /// road type (RoadTypeLineSystem) go with them; an import adds those of a type only when
+    /// the city has none of its own for it.
     /// </summary>
     public partial class CityMaintenanceSystem : GameSystemBase
     {
@@ -105,6 +113,8 @@ namespace TrafficLanesMarkings.Systems.City
         private int _nodeCount;
         private int _a;
         private int _b;
+        private int _types;
+        private int _typesSkipped;
         private TrafficRules _importData;
         private TrafficRulesImporter _importer;
         private CityMarkings _markingsData;
@@ -240,6 +250,8 @@ namespace TrafficLanesMarkings.Systems.City
         {
             _a = 0;
             _b = 0;
+            _types = 0;
+            _typesSkipped = 0;
             _cursor = 0;
             _work.Clear();
             switch (action)
@@ -270,6 +282,7 @@ namespace TrafficLanesMarkings.Systems.City
                     AddWork(_ruleEdgeQuery);
                     break;
                 case MaintenanceAction.ResetMarkings:
+                    _types = RoadTypeLineSystem.ClearCityDefaults();
                     AddWork(_markedQuery);
                     break;
                 default:
@@ -368,7 +381,7 @@ namespace TrafficLanesMarkings.Systems.City
 
         private void Finish(MaintenanceAction action, bool ok, string detail, string error = "")
         {
-            s_Last = new MaintenanceResult { action = action, ok = ok, a = _a, b = _b, detail = detail ?? "", error = error };
+            s_Last = new MaintenanceResult { action = action, ok = ok, a = _a, b = _b, types = _types, typesSkipped = _typesSkipped, detail = detail ?? "", error = error };
             s_Serial++;
             Stop();
             if (!ok)
@@ -381,11 +394,11 @@ namespace TrafficLanesMarkings.Systems.City
                 case MaintenanceAction.ClearTraffic: log.Info($"maintenance: clear traffic: {_a} vehicles removed"); break;
                 case MaintenanceAction.RemoveParked: log.Info($"maintenance: remove parked vehicles: {_a} vehicles removed"); break;
                 case MaintenanceAction.ResetRules: log.Info($"maintenance: reset all traffic rules: {_a} junctions and {_b} roads reset"); break;
-                case MaintenanceAction.ResetMarkings: log.Info($"maintenance: reset all markings: {_a} junctions and {_b} roads reset"); break;
+                case MaintenanceAction.ResetMarkings: log.Info($"maintenance: reset all markings: {_a} junctions and {_b} roads reset, defaults of {_types} road types cleared"); break;
                 case MaintenanceAction.Export: log.Info($"maintenance: export: {_a} rules on {_b} junctions and roads written to {detail}"); break;
                 case MaintenanceAction.Import: log.Info($"maintenance: import: {_a} rules applied, {_b} skipped, from {detail}"); break;
-                case MaintenanceAction.ExportMarkings: log.Info($"maintenance: export markings: the markings of {_a} junctions and {_b} roads written to {detail}"); break;
-                case MaintenanceAction.ImportMarkings: log.Info($"maintenance: import markings: {_a} junctions and roads pasted, {_b} skipped, from {detail}"); break;
+                case MaintenanceAction.ExportMarkings: log.Info($"maintenance: export markings: the markings of {_a} junctions and {_b} roads and the defaults of {_types} road types written to {detail}"); break;
+                case MaintenanceAction.ImportMarkings: log.Info($"maintenance: import markings: {_a} junctions and roads pasted, {_b} skipped; defaults of {_types} road types added, {_typesSkipped} skipped; from {detail}"); break;
             }
         }
 
@@ -502,9 +515,11 @@ namespace TrafficLanesMarkings.Systems.City
             {
                 using var owners = _markedQuery.ToEntityArray(Allocator.Temp);
                 CityMarkings data = CityMarkings.Collect(EntityManager, _prefabSystem, _cityConfigurationSystem.cityName, owners);
+                RoadTypeLineSystem.GetCityEntries(data.typeLines);
                 data.Write(path);
                 _a = data.junctions;
                 _b = data.roads;
+                _types = data.typesWritten;
                 if (data.unnamed > 0) log.Warn($"maintenance: export markings: {data.unnamed} roads with markings could not be named and were left out");
                 Finish(MaintenanceAction.ExportMarkings, true, path);
             }
@@ -514,8 +529,9 @@ namespace TrafficLanesMarkings.Systems.City
             }
         }
 
-        /// <summary>Reads the city's markings file and looks its junctions and roads up.
-        /// False, with the failure as the result, when there is nothing to import.</summary>
+        /// <summary>Reads the city's markings file, adds its defaults per road type and looks
+        /// its junctions and roads up. False, with the failure as the result, when there is
+        /// nothing to import.</summary>
         private bool BeginImportMarkings()
         {
             _importPath = CityMarkings.PathFor(_cityConfigurationSystem.cityName);
@@ -534,10 +550,36 @@ namespace TrafficLanesMarkings.Systems.City
                 return false;
             }
 
+            AddTypeDefaults(_markingsData.typeLines);
             using var nodes = _nodeQuery.ToEntityArray(Allocator.Temp);
             _markingsImporter = new CityMarkingsImporter(EntityManager, _prefabSystem, _cityConfigurationSystem.leftHandTraffic, _markingsData, nodes);
             log.Info($"maintenance: import markings: {_markingsImporter.MatchedNodes} of {_markingsData.junctions} junctions and {_markingsImporter.MatchedEdges} of {_markingsData.roads} roads of the file found in this city");
             return true;
+        }
+
+        /// <summary>Adds the defaults per road type of a markings file. A type the city has a
+        /// default of its own for is left as it is, whichever lines that sets; one that is not
+        /// installed is added and waits.</summary>
+        private void AddTypeDefaults(List<RoadTypeLine> lines)
+        {
+            if (lines.Count == 0) return;
+            var own = new List<RoadTypeLine>();
+            RoadTypeLineSystem.GetCityEntries(own);
+            var add = new List<RoadTypeLine>();
+            for (int i = 0; i < lines.Count; i++)
+            {
+                RoadTypeLine line = lines[i];
+                // A type counts once, at its first line.
+                bool counted = lines.FindIndex(l => RoadTypeRecords.SameType(l, line)) < i;
+                if (own.Exists(l => RoadTypeRecords.SameType(l, line)))
+                {
+                    if (!counted) _typesSkipped++;
+                    continue;
+                }
+                if (!counted) _types++;
+                add.Add(line);
+            }
+            RoadTypeLineSystem.AddCityEntries(add);
         }
     }
 }

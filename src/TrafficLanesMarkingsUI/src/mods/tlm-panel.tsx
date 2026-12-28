@@ -31,6 +31,8 @@ import {
   cmdSetAreaFillLineStyle,
   cmdSetRoadLine,
   cmdSetHoveredRoadLine,
+  cmdMakeRoadTypeDefault,
+  cmdClearRoadTypeDefault,
   cmdCopyMarkings,
   cmdPasteMarkings,
   cmdRotateMarkings,
@@ -1643,7 +1645,9 @@ const SegmentRowComponent = ({ seg }: { seg: SegmentVM }) => {
 };
 
 // The settings of a selected road: the whole-road switch and the game's lines along it, left
-// to right, each with the junction editor's line styles plus "the game's own" and "hidden".
+// to right, each with the junction editor's line styles plus "the game's own" and "hidden",
+// and "road type default" where the road type has one. Below them that default: what it comes
+// from, and the buttons that make this road's lines the default or clear it.
 // Hovering a row draws that line on the road; Shift while choosing is read by C#.
 const RoadSection = ({ state }: { state: ToolStateVM }) => {
   const t = useT();
@@ -1654,6 +1658,11 @@ const RoadSection = ({ state }: { state: ToolStateVM }) => {
     ...makeLineStyleOptions(t, pinned.lineStyles),
   ];
   const stretchShown = state.stretchApplied + state.stretchSkipped > 0;
+  const typeStatus: StringKey | null =
+    state.typeDefaultCity && state.typeDefaultPack ? "road.type.status.both"
+    : state.typeDefaultCity ? "road.type.status.city"
+    : state.typeDefaultPack ? "road.type.status.pack"
+    : null;
 
   return (
     <>
@@ -1677,9 +1686,43 @@ const RoadSection = ({ state }: { state: ToolStateVM }) => {
       {stretchShown && (
         <PanelHint>{t("road.stretch.result", { applied: state.stretchApplied, skipped: state.stretchSkipped })}</PanelHint>
       )}
+
+      {typeStatus && (
+        <PanelHint>
+          {t(typeStatus, {
+            type: state.roadTypeName ? t("road.type.named", { name: state.roadTypeName }) : t("road.type.unnamed"),
+          })}
+        </PanelHint>
+      )}
+      <Tooltip content={t(state.canMakeTypeDefault ? "road.type.make.tooltip" : state.vanillaHidden ? "road.type.make.hidden" : "road.type.make.none")}>
+        <Btn $full $disabled={!state.canMakeTypeDefault} onClick={() => state.canMakeTypeDefault && cmdMakeRoadTypeDefault()}>
+          <span>{t("road.type.make")}</span>
+        </Btn>
+      </Tooltip>
+      {state.typeDefaultCity && (
+        <Tooltip content={t("road.type.clear.tooltip")}>
+          <Btn $full onClick={cmdClearRoadTypeDefault}>
+            <span>{t("road.type.clear")}</span>
+          </Btn>
+        </Tooltip>
+      )}
     </>
   );
 };
+
+// The entry for the road type's default, with what that is: a choice for the line like the
+// others, so its label and sample are those of the entry it stands for.
+const typeDefaultOption = (t: ReturnType<typeof useT>, typeChoice: number): DropdownOption<number> => ({
+  value: ROAD_LINE.TypeDefault,
+  label: t("road.line.type", {
+    what: typeChoice === ROAD_LINE.Hidden ? t("road.line.hidden")
+      : typeChoice === ROAD_LINE.Game ? t("road.line.game")
+      : styleLabel(t, typeChoice),
+  }),
+  preview: typeChoice === ROAD_LINE.Hidden ? <EyeOff size={12} />
+    : typeChoice === ROAD_LINE.Game ? undefined
+    : <LineStylePreview style={typeChoice} width={28} height={8} />,
+});
 
 const RoadLineRow = ({ line, options }: { line: RoadLineVM; options: DropdownOption<number>[] }) => {
   const t = useT();
@@ -1694,7 +1737,7 @@ const RoadLineRow = ({ line, options }: { line: RoadLineVM; options: DropdownOpt
       </Tooltip>
       <Dropdown
         value={line.choice}
-        options={options}
+        options={line.hasTypeDefault ? [typeDefaultOption(t, line.typeChoice), ...options] : options}
         onChange={(choice) => cmdSetRoadLine(line.rowIndex, choice)}
         onTogglePin={(v) => { if (v >= 0) cmdTogglePinLineStyle(v); }}
       />

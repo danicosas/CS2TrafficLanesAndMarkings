@@ -35,7 +35,9 @@ namespace TrafficLanesMarkings.Systems.City
     /// <summary>
     /// The markings of a city as they go to a file and come back: every junction and road
     /// that has markings of the player's, each with what Copy takes from it
-    /// (MarkingClipboardUtils.Copy) and, for a junction, its automatic / manual switch.
+    /// (MarkingClipboardUtils.Copy) and, for a junction, its automatic / manual switch. With
+    /// them go the city's own defaults per road type (<see cref="RoadTypeLine"/>), those of
+    /// types that are not installed too; what packs give is not the city's and stays out.
     ///
     /// A junction and a road are named as in the traffic rules file (<see cref="TrafficRules"/>):
     /// a junction by its position, a road by the positions of its two ends, the middle of its
@@ -45,6 +47,9 @@ namespace TrafficLanesMarkings.Systems.City
     ///
     /// A text file, one record per line, numbers in the invariant culture:
     ///   TLM city markings / version N / city NAME
+    ///   roadtype TYPE NAME, roadline METRES LOOK
+    ///                                           version 2: the city's defaults per road type,
+    ///                                           as in a pack's file (RoadTypeRecords)
     ///   junction x y z automatic|manual roads   a junction and its number of roads (left
     ///                                           out by the first files of version 1), then
     ///                                           its markings' records
@@ -53,21 +58,29 @@ namespace TrafficLanesMarkings.Systems.City
     ///   hide, heading, row, line, part, fill, vertex, offset, approach, gameline
     ///                                           as in a marking preset file, for the junction
     ///                                           or road above
+    /// A city without defaults per road type is written as version 1, which the versions of
+    /// the mod before them read.
     /// </summary>
     internal sealed class CityMarkings
     {
-        public const int kFileVersion = 1;
+        public const int kFileVersion = 2;
+        // The highest version without defaults per road type.
+        private const int kVersionWithoutTypes = 1;
         private const string kHeader = "TLM city markings";
         private const string kAutomatic = "automatic";
         private const string kManual = "manual";
 
         public string city = "";
         public readonly List<MarkedPlace> places = new List<MarkedPlace>();
+        /// <summary>The city's defaults per road type.</summary>
+        public readonly List<RoadTypeLine> typeLines = new List<RoadTypeLine>();
         public int junctions;
         public int roads;
         /// <summary>Set by <see cref="Collect"/>: roads with markings that could not be named
         /// and were left out.</summary>
         public int unnamed;
+        /// <summary>Set by <see cref="Write"/>: road types whose defaults were written.</summary>
+        public int typesWritten;
 
         /// <summary>The mod's own folder under the game's user data path, next to the traffic
         /// rules (TrafficRules.Folder).</summary>
@@ -84,10 +97,13 @@ namespace TrafficLanesMarkings.Systems.City
 
         public void Write(string path)
         {
+            var types = new StringBuilder();
+            typesWritten = RoadTypeRecords.Append(types, typeLines);
             var text = new StringBuilder();
             text.Append(kHeader).Append('\n');
-            text.Append("version ").Append(kFileVersion).Append('\n');
+            text.Append("version ").Append(typesWritten > 0 ? kFileVersion : kVersionWithoutTypes).Append('\n');
             text.Append("city ").Append(city.Replace('\n', ' ').Replace('\r', ' ')).Append('\n');
+            text.Append(types);
             for (int i = 0; i < places.Count; i++)
             {
                 MarkedPlace place = places[i];
@@ -125,19 +141,22 @@ namespace TrafficLanesMarkings.Systems.City
                 throw new FormatException($"file version {version} is not one this version of the mod reads (up to {kFileVersion})");
 
             var data = new CityMarkings();
+            // Null for a file of a version that has no such records.
+            RoadTypeRecords types = version > kVersionWithoutTypes ? new RoadTypeRecords() : null;
             for (int n = 2; n < lines.Length; n++)
             {
                 string line = lines[n].Trim();
                 if (line.Length == 0) continue;
                 try
                 {
-                    data.ReadLine(line);
+                    if (types == null || !types.TryRead(line)) data.ReadLine(line);
                 }
                 catch (Exception e) when (e is FormatException || e is OverflowException || e is IndexOutOfRangeException)
                 {
                     throw new FormatException($"line {n + 1} cannot be read: '{line}'");
                 }
             }
+            if (types != null) data.typeLines.AddRange(types.lines);
             return data;
         }
 

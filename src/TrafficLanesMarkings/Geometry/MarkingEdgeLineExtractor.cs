@@ -5,6 +5,7 @@ using Game.Prefabs;
 using Unity.Entities;
 using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
+using TrafficLanesMarkings.Systems.Emission;
 using SecondaryLane = Game.Net.SecondaryLane;
 using SubLane = Game.Net.SubLane;
 
@@ -20,6 +21,9 @@ namespace TrafficLanesMarkings.Geometry
         public bool painted;
         /// <summary>Index of the player's setting in the edge's MarkingEdgeLine buffer, or -1.</summary>
         public int saved;
+        /// <summary>The road type has a default for it, from the city or a pack
+        /// (RoadTypeLineSystem); it counts while <see cref="saved"/> is -1.</summary>
+        public bool typeDefault;
     }
 
     /// <summary>
@@ -82,7 +86,8 @@ namespace TrafficLanesMarkings.Geometry
         }
 
         /// <summary>The lines the road panel lists, left to right: every boundary something is
-        /// painted along, and every one the player has a setting for.</summary>
+        /// painted along, every one the player has a setting for, and every one the road type has
+        /// a default for (a default without a boundary on this road is not listed).</summary>
         public static void CollectRows(EntityManager em, Entity edge, List<MarkingRoadLine> into, List<float> scratch)
         {
             into.Clear();
@@ -91,6 +96,12 @@ namespace TrafficLanesMarkings.Geometry
                 into.Add(new MarkingRoadLine { lateralM = scratch[i], saved = -1 });
 
             MarkPainted(em, edge, into);
+            for (int i = 0; i < into.Count; i++)
+            {
+                var r = into[i];
+                r.typeDefault = MarkingEdgeLines.TryGetTypeDefault(em, edge, r.lateralM, out _);
+                into[i] = r;
+            }
 
             if (em.HasBuffer<MarkingEdgeLine>(edge))
             {
@@ -110,7 +121,7 @@ namespace TrafficLanesMarkings.Geometry
             }
 
             for (int i = into.Count - 1; i >= 0; i--)
-                if (!into[i].painted && into[i].saved < 0) into.RemoveAt(i);
+                if (!into[i].painted && into[i].saved < 0 && !into[i].typeDefault) into.RemoveAt(i);
             into.Sort((a, b) => a.lateralM.CompareTo(b.lateralM));
         }
 

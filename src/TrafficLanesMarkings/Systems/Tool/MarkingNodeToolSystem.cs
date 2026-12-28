@@ -170,6 +170,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             // One message at a time: with one about a preset file on show, the template
             // file's waits for the next time the tool opens.
             LoadTemplates(report: true, hold: told);
+            RoadTypeFileSystem.RefreshIfPlayerFilesChanged();
         }
 
         protected override void OnToolDeactivated()

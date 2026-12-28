@@ -185,6 +185,13 @@ export interface CityResultVM {
   serial: number;
 }
 
+// The road types whose defaults the last markings export wrote, import added or reset
+// cleared, and those the import left out. Goes with CityWindowVM.result; zero for every other action.
+export interface CityTypeDefaultsVM {
+  types: number;
+  skipped: number;
+}
+
 export interface CityWindowVM {
   available: boolean;  // a city is loaded
   features: CityFeatureVM[];
@@ -230,6 +237,11 @@ export const useCityWindow = (): CityWindowVM => {
     [city],
   );
 };
+
+const NO_TYPE_DEFAULTS: CityTypeDefaultsVM = { types: 0, skipped: 0 };
+const CITY_TYPE_DEFAULTS_BINDING = bindValue<CityTypeDefaultsVM>(BINDING_GROUP, "GetCityTypeDefaults", NO_TYPE_DEFAULTS);
+
+export const useCityTypeDefaults = (): CityTypeDefaultsVM => useValue(CITY_TYPE_DEFAULTS_BINDING) ?? NO_TYPE_DEFAULTS;
 
 // Switches the feature of the tool with this key on or off for the loaded city.
 export const cmdSetCityFeature = (toolKey: string, on: boolean) => {

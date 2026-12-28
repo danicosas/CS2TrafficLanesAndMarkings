@@ -50,6 +50,7 @@ public partial class CustomSecondaryLaneSystem
 	private static readonly int s_TlmStyleCount = System.Enum.GetValues(typeof(MarkingStyle)).Length;
 	private EdgeLineCloneSystem m_TlmEdgeLineCloneSystem;
 	private PrefabSystem m_TlmPrefabSystem;
+	private RoadTypeLineSystem m_TlmRoadTypeLineSystem;
 
 	private TlmLineStyles TlmGetLineStyles()
 	{
@@ -62,39 +63,70 @@ public partial class CustomSecondaryLaneSystem
 		return result;
 	}
 
+	/// <summary>The defaults per road type. OnUpdate gives the job's handle back with
+	/// AddTableReader, which keeps the table alive while the job reads it.</summary>
+	private RoadTypeLineTable TlmGetTypeLines()
+	{
+		m_TlmRoadTypeLineSystem ??= World.GetOrCreateSystemManaged<RoadTypeLineSystem>();
+		return m_TlmRoadTypeLineSystem.GetTable();
+	}
+
 	private partial struct UpdateLanesJob
 	{
 		/// <summary>The player's setting (MarkingEdgeLine) for the road line a marking of
 		/// <paramref name="owner"/> is about to be painted along, the boundary of the two lane
 		/// corners. True: leave the marking out (hidden, or the restyled line was already painted
 		/// at this corner). A restyled line gets <paramref name="prefab"/> swapped for its style's
-		/// clone. An edge without settings returns false at the first test.</summary>
+		/// clone. A line without a setting on the edge follows the default for the road type
+		/// (RoadTypeLineSystem). An edge without settings costs one more test while no road type
+		/// has a default.
+		/// <paramref name="otherLane"/> is Entity.Null where a lane has no lane beside it (an outer
+		/// edge, a strip of pavement without a lane): the game paints its edge line there, and that
+		/// line takes settings and defaults like any other. Keep it so: road packs rely on it.</summary>
 		private bool TlmEdgeLine(Entity owner, Entity lane, bool inverted, Entity otherLane, bool otherInverted, ref Entity prefab, ref bool restyledHere)
 		{
-			if (!m_TlmEdgeLines.TryGetBuffer(owner, out var lines) || lines.Length == 0) return false;
+			bool own = m_TlmEdgeLines.TryGetBuffer(owner, out var lines) && lines.Length != 0;
+			int2 slice = default;
+			bool byType = m_TlmTypeLines.any && m_PrefabRefData.TryGetComponent(owner, out var ownerPrefab) && m_TlmTypeLines.slices.TryGetValue(ownerPrefab.m_Prefab, out slice);
+			if (!own && !byType) return false;
 			bool haveA = TlmBoundary(owner, lane, inverted, out float a);
 			bool haveB = TlmBoundary(owner, otherLane, otherInverted, out float b);
-			for (int i = 0; i < lines.Length; i++)
+			for (int i = 0; own && i < lines.Length; i++)
 			{
 				var line = lines[i];
-				if (!(haveA && math.abs(line.lateralM - a) < MarkingEdgeLine.kMatchM) && !(haveB && math.abs(line.lateralM - b) < MarkingEdgeLine.kMatchM)) continue;
-				switch (line.mode)
-				{
-					case MarkingEdgeLineMode.Hidden:
-						return true;
-					case MarkingEdgeLineMode.Restyled:
-						if (restyledHere) return true;
-						Entity clone = m_TlmLineStyles.Get(line.style);
-						if (!TlmUsable(clone)) clone = m_TlmLineStyles.Get((int)MarkingStyle.Solid);
-						if (!TlmUsable(clone)) return false;
-						prefab = clone;
-						restyledHere = true;
-						return false;
-					default:
-						return false;
-				}
+				if (TlmMatches(line.lateralM, haveA, a, haveB, b)) return TlmDraw(line.mode, line.style, ref prefab, ref restyledHere);
+			}
+			for (int i = slice.x; i < slice.y; i++)
+			{
+				var line = m_TlmTypeLines.lines[i];
+				if (TlmMatches(line.lateralM, haveA, a, haveB, b)) return TlmDraw(line.mode, line.style, ref prefab, ref restyledHere);
 			}
 			return false;
+		}
+
+		private static bool TlmMatches(float lateralM, bool haveA, float a, bool haveB, float b)
+			=> (haveA && math.abs(lateralM - a) < MarkingEdgeLine.kMatchM) || (haveB && math.abs(lateralM - b) < MarkingEdgeLine.kMatchM);
+
+		/// <summary>Carries out a setting or a default for a line; returns as
+		/// <see cref="TlmEdgeLine"/> does. Game, and a mode this version does not know, leave the
+		/// marking as the game paints it.</summary>
+		private bool TlmDraw(MarkingEdgeLineMode mode, int style, ref Entity prefab, ref bool restyledHere)
+		{
+			switch (mode)
+			{
+				case MarkingEdgeLineMode.Hidden:
+					return true;
+				case MarkingEdgeLineMode.Restyled:
+					if (restyledHere) return true;
+					Entity clone = m_TlmLineStyles.Get(style);
+					if (!TlmUsable(clone)) clone = m_TlmLineStyles.Get((int)MarkingStyle.Solid);
+					if (!TlmUsable(clone)) return false;
+					prefab = clone;
+					restyledHere = true;
+					return false;
+				default:
+					return false;
+			}
 		}
 
 		private bool TlmUsable(Entity prefab)

@@ -12,12 +12,15 @@ namespace TrafficLanesMarkings.Components
         Hidden = 1,
         // Painted with MarkingEdgeLine.style instead of the game's marking.
         Restyled = 2,
+        // As the game paints it, whatever the default for the road type says (RoadTypeLine).
+        Game = 3,
     }
 
     /// <summary>
     /// The player's setting for one of the game's lines along a road, in a buffer on the edge,
-    /// one entry per line that is not left as the game paints it. Read by
-    /// <see cref="CustomSecondaryLaneSystem"/>.
+    /// one entry per line the player set. A line without an entry follows the default for the
+    /// road type (<see cref="RoadTypeLine"/>), and without one is left as the game paints it.
+    /// Read by <see cref="CustomSecondaryLaneSystem"/>.
     ///
     /// A line is a lane boundary of the edge's composition, named by its lateral position:
     /// metres from the composition's centre, positive towards the edge's right side (the

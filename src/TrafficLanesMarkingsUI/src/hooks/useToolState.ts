@@ -80,17 +80,22 @@ export interface ApproachVM {
 // One of the game's lines along the selected road, left to right. Mirrors RoadLineVM.
 export interface RoadLineVM {
   rowIndex: number;
-  // ROAD_LINE.Game, ROAD_LINE.Hidden, or the MarkingStyle value it is painted with.
+  // A ROAD_LINE value, or the MarkingStyle value it is painted with.
   choice: number;
+  // The road type has a default for it, and which: ROAD_LINE.Game, ROAD_LINE.Hidden or a
+  // MarkingStyle value.
+  hasTypeDefault: boolean;
+  typeChoice: number;
   // Something is painted along it now.
   painted: boolean;
 }
 
-// Choices for a road line besides a MarkingStyle value; mirror kRoadLineGame / kRoadLineHidden
-// in TLMUISystem.MarkingRoads.cs.
+// Choices for a road line besides a MarkingStyle value; mirror kRoadLineGame / kRoadLineHidden /
+// kRoadLineType in TLMUISystem.MarkingRoads.cs.
 export const ROAD_LINE = {
   Game: -1,
   Hidden: -2,
+  TypeDefault: -3,
 } as const;
 
 // Mirrors C# MarkingAutoMode.
@@ -146,6 +151,13 @@ export interface ToolStateVM {
   selectedEdgeIndex: number;
   roadLines: RoadLineVM[];
   roadHasSettings: boolean;
+  // The road type's default for these lines: a readable name of the type ("" for none),
+  // whether lines follow a default of the city and one of a pack, and whether the road has
+  // line settings that can be made the city's default.
+  roadTypeName: string;
+  typeDefaultCity: boolean;
+  typeDefaultPack: boolean;
+  canMakeTypeDefault: boolean;
   stretchApplied: number;
   stretchSkipped: number;
   stretchTick: number;
@@ -211,6 +223,10 @@ const EMPTY: ToolStateVM = {
   selectedEdgeIndex: -1,
   roadLines: [],
   roadHasSettings: false,
+  roadTypeName: "",
+  typeDefaultCity: false,
+  typeDefaultPack: false,
+  canMakeTypeDefault: false,
   stretchApplied: 0,
   stretchSkipped: 0,
   stretchTick: 0,
@@ -324,7 +340,7 @@ export const cmdDeleteArea = (areaIndex: number) => {
 };
 
 // Removes all lines and areas from the selected node and clears the vanilla-hide override; on
-// a selected road, gives every line back to the game.
+// a selected road, every line goes back to the road type's default, or to the game.
 export const cmdResetNode = () => {
   trigger(BINDING_GROUP, "ResetNode");
 };
@@ -388,10 +404,20 @@ export const cmdSetAreaFillLineStyle = (areaIndex: number, style: number) => {
   trigger(BINDING_GROUP, "SetAreaFillLineStyle", areaIndex, style);
 };
 
-// One of the selected road's lines: ROAD_LINE.Game, ROAD_LINE.Hidden or a MarkingStyle value.
+// One of the selected road's lines: a ROAD_LINE value or a MarkingStyle value.
 // C# reads Shift itself: held, the same line changes along the stretch.
 export const cmdSetRoadLine = (rowIndex: number, choice: number) => {
   trigger(BINDING_GROUP, "SetRoadLine", rowIndex, choice);
+};
+
+// Makes the selected road's lines, as they look now, the city's default for its road type.
+export const cmdMakeRoadTypeDefault = () => {
+  trigger(BINDING_GROUP, "MakeRoadTypeDefault");
+};
+
+// Takes the city's default for the selected road's type away.
+export const cmdClearRoadTypeDefault = () => {
+  trigger(BINDING_GROUP, "ClearRoadTypeDefault");
 };
 
 // Road line row hovered in the panel; the overlay draws that line. Pass -1 on leave.

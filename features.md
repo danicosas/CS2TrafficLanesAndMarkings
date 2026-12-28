@@ -158,9 +158,9 @@ Everything TLM does today, in detail, and what is planned. The [README](README.m
   - Clear traffic: removes every vehicle on the move, including trains, trams, metros, ships and aircraft. Parked vehicles stay; traffic comes back by itself.
   - Remove parked vehicles: citizens' parked cars and bicycles. Owners get a new one when they next need it; service vehicles in their buildings stay.
   - Reset all traffic rules: removes every lane connector, lane arrow, priority sign, junction restriction, speed limit, parking ban and vehicle restriction, and gives crossings and traffic lights back to the game, including those changed with the game's own road tools. Takes a few seconds in a large city.
-  - Reset all markings: everything made with the marking editor, on junctions and on roads, city-wide: lines, fills, moved dots, hidden or repainted game lines and the hide switches.
+  - Reset all markings: everything made with the marking editor, on junctions and on roads, city-wide: lines, fills, moved dots, hidden or repainted game lines, the hide switches and your defaults per road type.
   - Export and Import of the traffic rules to a text file per city name in `ModsData/TrafficLanesMarkings/TrafficRules` under the game's user data folder. Import finds each junction and road by position and road type, applies what matches, skips the rest and reports both counts; rules already in the city stay.
-  - Export markings and Import markings: the same for the marking editor's work, to a text file per city name in `ModsData/TrafficLanesMarkings/Markings`. Import puts the markings back on every junction and road it finds, the same way round. One that already has markings of yours, a junction that has a different number of roads now, or one where nothing of its markings fits any more, is left alone and counted as skipped.
+  - Export markings and Import markings: the same for the marking editor's work, to a text file per city name in `ModsData/TrafficLanesMarkings/Markings`. Import puts the markings back on every junction and road it finds, the same way round. One that already has markings of yours, a junction that has a different number of roads now, or one where nothing of its markings fits any more, is left alone and counted as skipped. Your defaults per road type go with them; import adds one only where the city has none for that road type.
 
 ### Markings
 
@@ -184,6 +184,30 @@ Everything TLM does today, in detail, and what is planned. The [README](README.m
   - Hold `Shift` while making a change to repeat it along the stretch to the next junctions: a hidden or repainted line, the whole-road switch, a line you drew, a fill you closed. Roads in the stretch whose lanes do not match are skipped, and the panel says how many roads were changed and how many skipped.
   - Markings stay with the road when a new junction cuts it.
   - Reset a road in one click.
+- Default markings per road type
+  - Set up the lines of one road, then press "Make default for this road type" in the panel: every road of that type in the city without a setting of its own is painted the same way, the ones already there and the ones you build later. The roads change over the next few seconds.
+  - It works line by line, for any road type: the game's, Road Builder's, or one from a pack. A line you set on a road always wins on that road.
+  - A line that follows the default says so in its list. Pick The game's own there to keep the game's paint on that one road.
+  - "Clear default for this road type" takes it back. Saved with the city, and it survives a change of your mod list: a default for a road type you do not have waits until it is back.
+  - A default belongs to a line's place across the road. Where a bridge or an upgraded version of the road has no line in that place, the game's paint stays.
+  - Lines and fills you draw, and the switch that hides all of the game's markings on a road, are not part of a default.
+  - Editing a road in Road Builder makes it a new road type for the game, so set its default again afterwards.
+- Default markings from road packs
+  - A road pack can bring defaults for its own roads or any other road type. You do nothing: they apply when the pack is active, and your own defaults and settings win over them.
+  - TLM can also carry defaults for road packs that bring none. Those come last: a pack's own file wins over them, and so does everything of yours. For a road you do not have they do nothing.
+  - Your own files go in `ModsData/TrafficLanesMarkings/RoadTypes` under the game's user data folder, as `.txt` files. They win over a pack's. They are read when a city loads and when you open the marking editor.
+  - For pack authors: put a text file whose name ends in `.tlm.txt` next to the pack's `.cok` file, not inside it. The game's own share window only uploads the `.cok`, so such a pack has to be published with the modding toolchain. Example, a two-lane road without its centre line:
+
+    ```
+    TLM road defaults
+    version 1
+    roadtype RoadPrefab Small Road
+    roadline 0 hidden
+    ```
+
+  - `roadtype` is the kind and the name of the road prefab. `roadline` is a line's distance from the middle of the road in metres, negative to the left and positive to the right as seen along the road, and then `hidden`, `game`, or a line style such as `YellowDashed`.
+  - The easy way to get these lines right: set the default in a city, use Export markings in City settings, and copy the `roadtype` and `roadline` lines from that file.
+  - In a city with left-hand traffic the game mirrors most roads, so a file that treats the two sides differently paints the wrong side there.
 - Copy and paste (in the marking editor, on a junction or a road)
   - Copy (`Ctrl+C`) takes the selected junction's or road's lines, fills and moved dots and its vanilla markings switch. From a junction also each road's crosswalk paint switch; from a road also how each of the game's lines is drawn.
   - Paste (`Ctrl+V`) puts them on another junction or road: road by road clockwise and dot by dot across each road. Anything with no matching dot is skipped, and the panel says what was pasted and what was skipped.

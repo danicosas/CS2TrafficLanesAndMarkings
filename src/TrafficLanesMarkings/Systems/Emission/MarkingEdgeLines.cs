@@ -25,8 +25,10 @@ namespace TrafficLanesMarkings.Systems.Emission
             return -1;
         }
 
-        /// <summary>Sets one line: <paramref name="mode"/> null gives it back to the game.
-        /// False when nothing changed.</summary>
+        /// <summary>Sets one line: <paramref name="mode"/> null takes the road's setting away,
+        /// so that the line follows the default for the road type, or the game where there is
+        /// none. For "as the game paints it" use <see cref="SetGame"/>. False when nothing
+        /// changed.</summary>
         public static bool Set(EntityManager em, Entity edge, float lateralM, MarkingEdgeLineMode? mode, int style)
         {
             if (!em.HasBuffer<MarkingEdgeLine>(edge))
@@ -66,6 +68,22 @@ namespace TrafficLanesMarkings.Systems.Emission
             return true;
         }
 
+        /// <summary>Leaves one line as the game paints it, whatever the default for the road
+        /// type says. Only stored where the type has a default for the line; otherwise the
+        /// road's setting is taken away. False when nothing changed.</summary>
+        public static bool SetGame(EntityManager em, Entity edge, float lateralM)
+            => Set(em, edge, lateralM, TryGetTypeDefault(em, edge, lateralM, out _) ? MarkingEdgeLineMode.Game : (MarkingEdgeLineMode?)null, 0);
+
+        /// <summary>The default the edge's road type has for the line at
+        /// <paramref name="lateralM"/> (RoadTypeLineSystem), whether or not the road has a
+        /// setting of its own for it.</summary>
+        public static bool TryGetTypeDefault(EntityManager em, Entity edge, float lateralM, out RoadTypeDefault line)
+        {
+            line = default;
+            return em.HasComponent<PrefabRef>(edge)
+                   && RoadTypeLineSystem.TryGetEffective(em.GetComponentData<PrefabRef>(edge).m_Prefab, lateralM, out line);
+        }
+
         public static bool IsHiddenWhole(EntityManager em, Entity edge)
             => edge != Entity.Null
                && em.HasComponent<MarkingOverride>(edge)
@@ -86,12 +104,23 @@ namespace TrafficLanesMarkings.Systems.Emission
             return true;
         }
 
-        /// <summary>Gives every line of the road back to the game.</summary>
+        /// <summary>Takes every setting of the road away: its lines follow the default for the
+        /// road type, or the game.</summary>
         public static void Reset(EntityManager em, Entity edge)
         {
             if (em.HasBuffer<MarkingEdgeLine>(edge)) em.RemoveComponent<MarkingEdgeLine>(edge);
             if (em.HasComponent<MarkingOverride>(edge)) em.RemoveComponent<MarkingOverride>(edge);
             em.MarkUpdated(edge);
+        }
+
+        /// <summary>Takes the road's own settings for the game's lines away and leaves the
+        /// whole-road switch. False when it had none.</summary>
+        public static bool ClearLines(EntityManager em, Entity edge)
+        {
+            if (!em.HasBuffer<MarkingEdgeLine>(edge)) return false;
+            em.RemoveComponent<MarkingEdgeLine>(edge);
+            em.MarkUpdated(edge);
+            return true;
         }
 
         public static bool HasAny(EntityManager em, Entity edge)

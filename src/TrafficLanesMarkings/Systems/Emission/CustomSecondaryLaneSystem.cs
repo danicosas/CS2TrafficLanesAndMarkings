@@ -33,6 +33,8 @@ using UnityEngine.Scripting;
 //     partial for this; the checks are in CustomSecondaryLaneSystem.Tlm.cs.
 //   - A line along an edge that the player hid or restyled (MarkingEdgeLine on the edge) is left
 //     out, or painted with the style's clone instead of the game's prefab (TlmEdgeLine, at IL_17bf).
+//     A line without a setting on the edge follows the default for the road type, city or pack
+//     (RoadTypeLineSystem's table, handed to the job in OnUpdate).
 //
 // The mod's own line sublanes also land in the node's SubLane buffer (SecondaryLaneReferencesSystem
 // adds them), so when a node with user lines is updated, RemoveUnusedOldLanes deletes them along
@@ -338,6 +340,10 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 
 		[ReadOnly]
 		public TlmLineStyles m_TlmLineStyles;
+
+		// TLM: the defaults per road type for those lines, see TlmEdgeLine.
+		[ReadOnly]
+		public RoadTypeLineTable m_TlmTypeLines;
 
 		[ReadOnly]
 		public Entity m_DefaultTheme;
@@ -2104,6 +2110,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			m_TlmCompositionData = __TypeHandle.__Game_Net_Composition_RO_ComponentLookup,
 			m_TlmCompositionLanes = __TypeHandle.__Game_Prefabs_NetCompositionLane_RO_BufferLookup,
 			m_TlmLineStyles = TlmGetLineStyles(),
+			m_TlmTypeLines = TlmGetTypeLines(),
 			m_DefaultTheme = m_CityConfigurationSystem.defaultTheme,
 			m_LeftHandTraffic = m_CityConfigurationSystem.leftHandTraffic,
 			m_AppliedTypes = m_AppliedTypes,
@@ -2112,6 +2119,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			m_CommandBuffer = m_ModificationBarrier.CreateCommandBuffer().AsParallelWriter()
 		}, m_OwnerQuery, base.Dependency);
 		m_ModificationBarrier.AddJobHandleForProducer(jobHandle);
+		m_TlmRoadTypeLineSystem.AddTableReader(jobHandle); // TLM
 		base.Dependency = jobHandle;
 	}
 

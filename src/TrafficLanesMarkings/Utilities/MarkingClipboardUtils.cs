@@ -83,8 +83,8 @@ namespace TrafficLanesMarkings.Utilities
             public MarkingApproachFlags flags;
         }
 
-        /// <summary>The player's choice for one of the game's lines along a road: hidden, or
-        /// painted in <c>style</c>. <c>lateralM</c> names the line as
+        /// <summary>The player's choice for one of the game's lines along a road: hidden,
+        /// painted in <c>style</c>, or the game's own whatever the road type's default says. <c>lateralM</c> names the line as
         /// <see cref="MarkingEdgeLine"/> does, seen along the copied road.</summary>
         public struct EdgeLine
         {
@@ -111,7 +111,7 @@ namespace TrafficLanesMarkings.Utilities
         /// <summary>A road's copy: the direction the road runs on the map, from its start to
         /// its end (unit length).</summary>
         public float2 heading;
-        /// <summary>A road's copy: the game's lines that are not left as the game paints them.</summary>
+        /// <summary>A road's copy: the game's lines the road has a setting of its own for.</summary>
         public readonly List<EdgeLine> edgeLines = new List<EdgeLine>();
 
         /// <summary>The "hide the game's markings" switch; on a road, the whole-road switch.</summary>
@@ -931,8 +931,8 @@ namespace TrafficLanesMarkings.Utilities
             else if (em.HasBuffer<MarkingApproach>(node)) em.RemoveComponent<MarkingApproach>(node);
             if (clipboard.isRoad)
             {
-                // As the road panel leaves it (MarkingEdgeLines.Set): no buffer when every line
-                // is the game's own.
+                // As the road panel leaves it (MarkingEdgeLines.Set): no buffer when no line
+                // has a setting.
                 if (mapped.edgeLines.Count > 0) Write(em, node, mapped.edgeLines);
                 else if (em.HasBuffer<MarkingEdgeLine>(node)) em.RemoveComponent<MarkingEdgeLine>(node);
                 // The lane layout the drawing belongs to, as when it is drawn by hand.

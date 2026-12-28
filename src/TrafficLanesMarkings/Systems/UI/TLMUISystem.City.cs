@@ -8,6 +8,15 @@ using TrafficLanesMarkings.Utilities;
 
 namespace TrafficLanesMarkings.Systems.UI
 {
+    /// <summary>The road types whose defaults the last markings export wrote, import added or
+    /// reset cleared, and those the import left out. Goes with <see cref="CityWindowVM.result"/>; zero for
+    /// every other action.</summary>
+    public class CityTypeDefaultsVM
+    {
+        public int types;
+        public int skipped;
+    }
+
     // The city window (mods/city-window.tsx): Policies, Features and Maintenance for the
     // loaded city. The values live in CitySettingsSystem and the actions in
     // CityMaintenanceSystem; this publishes them and passes on what the player clicks.
@@ -21,12 +30,14 @@ namespace TrafficLanesMarkings.Systems.UI
         };
 
         private ValueBindingHelper<CityWindowVM> _cityWindow;
+        private ValueBindingHelper<CityTypeDefaultsVM> _cityTypeDefaults;
         private ulong _lastCityHash;
         private int _lastMaintenanceSerial;
 
         private void CreateCityBindings()
         {
             _cityWindow = CreateBinding("GetCityWindow", new CityWindowVM());
+            _cityTypeDefaults = CreateBinding("GetCityTypeDefaults", new CityTypeDefaultsVM());
             // Feature switches are named by their tool's key.
             CreateTrigger<string, bool>("SetCityFeature", OnSetCityFeature);
             CreateTrigger<string, int>("SetCityPolicy", OnSetCityPolicy);
@@ -145,6 +156,7 @@ namespace TrafficLanesMarkings.Systems.UI
                 };
             }
             _cityWindow.Value = vm;
+            _cityTypeDefaults.Value = new CityTypeDefaultsVM { types = last.types, skipped = last.typesSkipped };
         }
     }
 }

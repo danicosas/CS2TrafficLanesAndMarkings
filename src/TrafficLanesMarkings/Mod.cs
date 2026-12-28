@@ -289,6 +289,15 @@ namespace TrafficLanesMarkings
             // Junction policies: has the junctions a changed policy can affect built again,
             // a batch per frame. Same phase and reason as the feature switches.
             updateSystem.UpdateAt<PolicyRebuildSystem>(SystemUpdatePhase.Modification1);
+            // Default markings per road type: the store, and the repaint of a type's roads when
+            // its lines change, a batch per frame. Read by CustomSecondaryLaneSystem, which runs
+            // with either lane system, so this does too; before the marking systems below, for
+            // the same reason as above.
+            // RoadTypeFileSystem reads TLM's own files and those of packs and of the player for
+            // it, a first time when it is created here; before it, so new files count in the
+            // same frame.
+            updateSystem.UpdateAt<RoadTypeFileSystem>(SystemUpdatePhase.Modification1);
+            updateSystem.UpdateAt<RoadTypeLineSystem>(SystemUpdatePhase.Modification1);
             // Traffic lights the player removed, and the "automatically add traffic lights"
             // policy: writes the game's "no lights" flag on junctions being rebuilt, right
             // before the game system that reads it. That needs the two-type registration.
@@ -340,6 +349,7 @@ namespace TrafficLanesMarkings
         public void OnDispose()
         {
             log.Info(nameof(OnDispose));
+            RoadTypeFileSystem.Unsubscribe();
             if (Settings != null)
             {
                 Settings.UnregisterInOptionsUI();

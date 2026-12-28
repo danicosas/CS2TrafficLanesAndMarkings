@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using Game.Common;
+using Game.Prefabs;
 using Unity.Entities;
+using Unity.Mathematics;
 using UnityEngine.InputSystem;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Geometry;
@@ -11,17 +14,21 @@ namespace TrafficLanesMarkings.Systems.UI
 {
     // The marking panel for a selected road: the game's lines along it, each left as the game
     // paints it, hidden or in another style, and the whole-road switch. Shift applies a choice
-    // along the stretch between the two nearest junctions.
+    // along the stretch between the two nearest junctions. Lines without a setting follow the
+    // default for the road type (RoadTypeLineSystem), which is made from this road's lines here.
     public partial class TLMUISystem
     {
         // Choices the panel sends for a road line besides a MarkingStyle value.
         private const int kRoadLineGame = -1;
         private const int kRoadLineHidden = -2;
+        private const int kRoadLineType = -3;
 
         // The selected road's lines, refreshed every frame the road is selected; rows of the
         // panel, its commands and the overlay all index this list.
         private readonly List<MarkingRoadLine> _roadRows = new List<MarkingRoadLine>();
+        private readonly List<MarkingRoadLine> _roadRowsBefore = new List<MarkingRoadLine>();
         private readonly List<float> _roadBoundaryScratch = new List<float>();
+        private readonly List<RoadTypeDefault> _typeLineScratch = new List<RoadTypeDefault>();
         private Entity _roadRowsEdge;
 
         private int _uiHoveredRoadLine = -1;
@@ -40,12 +47,16 @@ namespace TrafficLanesMarkings.Systems.UI
         {
             CreateTrigger<int, int>("SetRoadLine", OnSetRoadLine);
             CreateTrigger<int>("SetHoveredRoadLine", OnSetHoveredRoadLine);
+            CreateTrigger("MakeRoadTypeDefault", OnMakeRoadTypeDefault);
+            CreateTrigger("ClearRoadTypeDefault", OnClearRoadTypeDefault);
         }
 
         private void RefreshRoadRows(Entity edge)
         {
+            _roadRowsBefore.Clear();
             if (edge != _roadRowsEdge)
             {
+                _roadRows.Clear();
                 _roadRowsEdge = edge;
                 _uiHoveredRoadLine = -1;
             }
@@ -54,21 +65,69 @@ namespace TrafficLanesMarkings.Systems.UI
                 _roadRows.Clear();
                 return;
             }
+            _roadRowsBefore.AddRange(_roadRows);
             MarkingEdgeLineExtractor.CollectRows(EntityManager, edge, _roadRows, _roadBoundaryScratch);
+            KeepRowsUntilPainted(edge);
         }
+
+        /// <summary>A hidden line whose setting or default was just taken away has nothing that
+        /// lists it until the road is painted again. It keeps its row until then, so rows do not
+        /// go and come back.</summary>
+        private void KeepRowsUntilPainted(Entity edge)
+        {
+            if (_roadRowsBefore.Count == 0) return;
+            if (!EntityManager.HasComponent<Updated>(edge) && !RoadTypeLineSystem.IsRepaintPending(RoadType(edge))) return;
+            bool added = false;
+            for (int i = 0; i < _roadRowsBefore.Count; i++)
+            {
+                float lateral = _roadRowsBefore[i].lateralM;
+                if (MarkingEdgeLineExtractor.FindRow(_roadRows, lateral) >= 0) continue;
+                bool exists = false;
+                for (int b = 0; b < _roadBoundaryScratch.Count && !exists; b++)
+                    exists = math.abs(_roadBoundaryScratch[b] - lateral) < MarkingEdgeLine.kMatchM;
+                if (!exists) continue;
+                _roadRows.Add(new MarkingRoadLine { lateralM = lateral, saved = -1 });
+                added = true;
+            }
+            if (added) _roadRows.Sort((a, b) => a.lateralM.CompareTo(b.lateralM));
+        }
+
+        private Entity RoadType(Entity edge)
+            => EntityManager.HasComponent<PrefabRef>(edge) ? EntityManager.GetComponentData<PrefabRef>(edge).m_Prefab : Entity.Null;
 
         private int RoadChoice(Entity edge, MarkingRoadLine row)
         {
-            if (row.saved < 0 || !EntityManager.HasBuffer<MarkingEdgeLine>(edge)) return kRoadLineGame;
+            int unset = row.typeDefault ? kRoadLineType : kRoadLineGame;
+            if (row.saved < 0 || !EntityManager.HasBuffer<MarkingEdgeLine>(edge)) return unset;
             var lines = EntityManager.GetBuffer<MarkingEdgeLine>(edge, isReadOnly: true);
-            if (row.saved >= lines.Length) return kRoadLineGame;
-            var entry = lines[row.saved];
-            return entry.mode switch
-            {
-                MarkingEdgeLineMode.Hidden => kRoadLineHidden,
-                MarkingEdgeLineMode.Restyled => entry.style,
-                _ => kRoadLineGame,
-            };
+            if (row.saved >= lines.Length) return unset;
+            return ChoiceOf(lines[row.saved].mode, lines[row.saved].style);
+        }
+
+        private static int ChoiceOf(MarkingEdgeLineMode mode, int style) => mode switch
+        {
+            MarkingEdgeLineMode.Hidden => kRoadLineHidden,
+            MarkingEdgeLineMode.Restyled => style,
+            // MarkingEdgeLineMode.Game, and a mode this version does not know.
+            _ => kRoadLineGame,
+        };
+
+        /// <summary>What the road type's default makes of the line; the game's own without one.</summary>
+        private int TypeChoice(Entity edge, MarkingRoadLine row)
+            => MarkingEdgeLines.TryGetTypeDefault(EntityManager, edge, row.lateralM, out var line) ? ChoiceOf(line.mode, line.style) : kRoadLineGame;
+
+        /// <summary>The road has line settings of its own, and they show: with all of the game's
+        /// markings hidden, what the lines look like is not what the settings say.</summary>
+        private bool CanMakeTypeDefault(Entity edge)
+            => EntityManager.HasBuffer<MarkingEdgeLine>(edge) && !MarkingEdgeLines.IsHiddenWhole(EntityManager, edge);
+
+        /// <summary>The road type's name as the game shows it, or "" when the game has no text
+        /// for it (it then returns the text's id) or the road has a name of its own.</summary>
+        private string RoadTypeName(Entity edge)
+        {
+            if (_nameSystem.TryGetCustomName(edge, out _)) return "";
+            string name = _nameSystem.GetRenderedLabelName(edge);
+            return string.IsNullOrEmpty(name) || name.StartsWith("Assets.", StringComparison.Ordinal) ? "" : name;
         }
 
         private void HashRoad(ref Fnv1a h, Entity edge)
@@ -77,12 +136,17 @@ namespace TrafficLanesMarkings.Systems.UI
             if (edge == Entity.Null) return;
             h.Add(MarkingEdgeLines.IsHiddenWhole(EntityManager, edge));
             h.Add(MarkingEdgeLines.HasAny(EntityManager, edge));
+            h.Add(CanMakeTypeDefault(edge));
+            h.Add(RoadTypeLineSystem.Version);
+            h.Add(RoadType(edge));
             h.Add(_roadRows.Count);
             for (int i = 0; i < _roadRows.Count; i++)
             {
                 h.Add(_roadRows[i].lateralM);
                 h.Add(_roadRows[i].painted);
                 h.Add(RoadChoice(edge, _roadRows[i]));
+                h.Add(_roadRows[i].typeDefault);
+                h.Add(TypeChoice(edge, _roadRows[i]));
             }
             h.Add(_tool.StretchApplied);
             h.Add(_tool.StretchSkipped);
@@ -95,6 +159,9 @@ namespace TrafficLanesMarkings.Systems.UI
             if (edge == Entity.Null) return;
             vm.vanillaHidden = MarkingEdgeLines.IsHiddenWhole(EntityManager, edge);
             vm.roadHasSettings = MarkingEdgeLines.HasAny(EntityManager, edge);
+            RoadTypeLineSystem.GetLayers(RoadType(edge), out vm.typeDefaultCity, out vm.typeDefaultPack);
+            vm.canMakeTypeDefault = CanMakeTypeDefault(edge);
+            vm.roadTypeName = RoadTypeName(edge);
             vm.roadLines = new RoadLineVM[_roadRows.Count];
             for (int i = 0; i < _roadRows.Count; i++)
             {
@@ -102,6 +169,8 @@ namespace TrafficLanesMarkings.Systems.UI
                 {
                     rowIndex = i,
                     choice = RoadChoice(edge, _roadRows[i]),
+                    hasTypeDefault = _roadRows[i].typeDefault,
+                    typeChoice = TypeChoice(edge, _roadRows[i]),
                     painted = _roadRows[i].painted,
                 };
             }
@@ -112,8 +181,9 @@ namespace TrafficLanesMarkings.Systems.UI
 
         private static bool ShiftHeld => Keyboard.current != null && Keyboard.current.shiftKey.isPressed;
 
-        /// <summary>One road line: <paramref name="choice"/> is -1 (the game's own), -2 (hidden)
-        /// or a MarkingStyle value. With Shift, the same line along the stretch.</summary>
+        /// <summary>One road line: <paramref name="choice"/> is -1 (the game's own), -2
+        /// (hidden), -3 (the road type's default) or a MarkingStyle value.
+        /// With Shift, the same line along the stretch.</summary>
         private void OnSetRoadLine(int rowIndex, int choice)
         {
             Entity edge = _tool.SelectedEdge;
@@ -123,10 +193,6 @@ namespace TrafficLanesMarkings.Systems.UI
                 return;
             }
             float lateral = _roadRows[rowIndex].lateralM;
-            MarkingEdgeLineMode? mode = choice == kRoadLineHidden ? MarkingEdgeLineMode.Hidden
-                : choice >= 0 ? MarkingEdgeLineMode.Restyled
-                : (MarkingEdgeLineMode?)null;
-            int style = Math.Max(choice, 0);
 
             if (ShiftHeld)
             {
@@ -134,15 +200,89 @@ namespace TrafficLanesMarkings.Systems.UI
                 {
                     float x = sameWay ? lateral : -lateral;
                     if (!MarkingEdgeLines.HasBoundary(EntityManager, target, x)) return false;
-                    MarkingEdgeLines.Set(EntityManager, target, x, mode, style);
+                    SetRoadLine(target, x, choice);
                     return true;
                 });
             }
             else
             {
-                MarkingEdgeLines.Set(EntityManager, edge, lateral, mode, style);
+                SetRoadLine(edge, lateral, choice);
             }
-            log.Debug($"UI: road #{edge.Index} line at {lateral:0.00} m → {(mode == null ? "game" : mode == MarkingEdgeLineMode.Hidden ? "hidden" : ((MarkingStyle)style).ToString())}{(ShiftHeld ? " along the stretch" : "")}");
+            log.Debug($"UI: road #{edge.Index} line at {lateral:0.00} m → {(choice == kRoadLineType ? "road type default" : choice == kRoadLineHidden ? "hidden" : choice >= 0 ? ((MarkingStyle)choice).ToString() : "game's own")}{(ShiftHeld ? " along the stretch" : "")}");
+        }
+
+        /// <summary>The road type's default takes the road's setting away; the game's own holds
+        /// also where the road type has a default for the line.</summary>
+        private void SetRoadLine(Entity edge, float lateralM, int choice)
+        {
+            if (choice == kRoadLineType) MarkingEdgeLines.Set(EntityManager, edge, lateralM, null, 0);
+            else if (choice == kRoadLineHidden) MarkingEdgeLines.Set(EntityManager, edge, lateralM, MarkingEdgeLineMode.Hidden, 0);
+            else if (choice >= 0) MarkingEdgeLines.Set(EntityManager, edge, lateralM, MarkingEdgeLineMode.Restyled, choice);
+            else MarkingEdgeLines.SetGame(EntityManager, edge, lateralM);
+        }
+
+        /// <summary>Makes what the lines of the selected road look like now the city's default
+        /// for its type. The road's own line settings then go: it follows the default and looks
+        /// the same. Lines the type has a city default for and this road does not have (another
+        /// lane layout) keep theirs.</summary>
+        private void OnMakeRoadTypeDefault()
+        {
+            Entity edge = _tool.SelectedEdge;
+            if (edge == Entity.Null || !EntityManager.Exists(edge) || !CanMakeTypeDefault(edge))
+            {
+                log.Warn("MakeRoadTypeDefault ignored — no road selected, or it has no line settings that show");
+                return;
+            }
+            RefreshRoadRows(edge);
+            Entity prefab = RoadType(edge);
+            RoadTypeLineSystem.GetEffective(prefab, _typeLineScratch);
+            for (int i = _typeLineScratch.Count - 1; i >= 0; i--)
+            {
+                if (_typeLineScratch[i].layer != RoadTypeLineLayer.City || MarkingEdgeLineExtractor.FindRow(_roadRows, _typeLineScratch[i].lateralM) >= 0)
+                    _typeLineScratch.RemoveAt(i);
+            }
+            var looks = new int[_roadRows.Count];
+            for (int i = 0; i < looks.Length; i++)
+            {
+                float lateral = _roadRows[i].lateralM;
+                int choice = RoadChoice(edge, _roadRows[i]);
+                if (choice == kRoadLineType) choice = TypeChoice(edge, _roadRows[i]);
+                looks[i] = choice;
+                // Left out, a line is the game's own, unless a pack's default would come back.
+                if (choice == kRoadLineGame && !RoadTypeLineSystem.PackHasDefault(prefab, lateral)) continue;
+                _typeLineScratch.Add(new RoadTypeDefault
+                {
+                    lateralM = lateral,
+                    mode = choice == kRoadLineHidden ? MarkingEdgeLineMode.Hidden : choice >= 0 ? MarkingEdgeLineMode.Restyled : MarkingEdgeLineMode.Game,
+                    style = Math.Max(choice, 0),
+                });
+            }
+            RoadTypeLineSystem.SetCityDefault(prefab, _typeLineScratch);
+
+            // SetCityDefault is also false when the city had this default already, so what
+            // counts is whether the type gives the road the same lines now.
+            for (int i = 0; i < looks.Length; i++)
+            {
+                if (TypeChoice(edge, _roadRows[i]) == looks[i]) continue;
+                log.Warn($"MakeRoadTypeDefault: the default for the type of road #{edge.Index} was not taken over; the road keeps its own settings");
+                return;
+            }
+            MarkingEdgeLines.ClearLines(EntityManager, edge);
+            log.Debug($"UI: lines of road #{edge.Index} → city default for its road type");
+        }
+
+        /// <summary>Takes the city's default for the selected road's type away; a pack's counts
+        /// again. Roads with settings of their own keep them.</summary>
+        private void OnClearRoadTypeDefault()
+        {
+            Entity edge = _tool.SelectedEdge;
+            if (edge == Entity.Null || !EntityManager.Exists(edge))
+            {
+                log.Warn("ClearRoadTypeDefault ignored — no road selected");
+                return;
+            }
+            bool cleared = RoadTypeLineSystem.ClearCityDefault(RoadType(edge));
+            log.Debug($"UI: city default for the type of road #{edge.Index} {(cleared ? "cleared" : "was not set")}");
         }
 
         /// <summary>The whole-road switch, the road's counterpart of the junction's "vanilla

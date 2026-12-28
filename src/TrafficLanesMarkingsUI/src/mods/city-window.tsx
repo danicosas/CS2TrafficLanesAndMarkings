@@ -12,6 +12,7 @@ import {
   MAINTENANCE_ACTIONS,
   POLICY_SWITCH,
   POLICY_CHOICE,
+  useCityTypeDefaults,
 } from "../hooks/useToolbar";
 import { useKeyedConfirm } from "../hooks/useConfirm";
 import { TooltipProvider, Tooltip } from "../components/Tooltip";
@@ -207,6 +208,13 @@ const ACTION_TEXT: Record<MaintenanceAction, { label: StringKey; description: St
   },
 };
 
+// Added to the result of an action that also carried or cleared defaults per road type.
+const TYPES_TEXT: Partial<Record<MaintenanceAction, StringKey>> = {
+  resetMarkings: "city.result.resetMarkings.types",
+  exportMarkings: "city.result.exportMarkings.types",
+  importMarkings: "city.result.importMarkings.types",
+};
+
 const ERROR_TEXT: Record<string, StringKey> = {
   noFile: "city.error.noFile",
   io: "city.error.io",
@@ -218,6 +226,7 @@ const isAction = (key: string): key is MaintenanceAction =>
   (MAINTENANCE_ACTIONS as readonly string[]).includes(key);
 
 const ResultLine = ({ result, t }: { result: CityResultVM; t: Translate }) => {
+  const defaults = useCityTypeDefaults();
   if (!isAction(result.action)) return null;
   const label = t(ACTION_TEXT[result.action].label);
   if (!result.ok) {
@@ -230,9 +239,11 @@ const ResultLine = ({ result, t }: { result: CityResultVM; t: Translate }) => {
       </Result>
     );
   }
+  const typesText = defaults.types + defaults.skipped > 0 ? TYPES_TEXT[result.action] : undefined;
   return (
     <Result $ok>
       {label}. {t(ACTION_TEXT[result.action].result, { a: result.a, b: result.b })}
+      {typesText && ` ${t(typesText, { a: defaults.types, b: defaults.skipped })}`}
     </Result>
   );
 };

@@ -142,4 +142,15 @@
 		<Message Text="[BuildFrontend] Skipping — ..\TrafficLanesMarkingsUI\node_modules not found. Run `npm install` inside src\TrafficLanesMarkingsUI\ to enable the UI bundle build." Importance="high" />
 	</Target>
 
+	<!-- TLM's own defaults per road type (Systems/Emission/RoadTypeFileSystem.cs): copied flat
+	     into $(OutDir) before Mod.targets' DeployWIP, which mirrors OutDir into the mod folder,
+	     the folder that is published. An empty or missing RoadDefaults\ copies nothing. -->
+	<Target Name="CopyRoadDefaults" BeforeTargets="AfterBuild" Condition="'$(OS)' == 'Windows_NT'">
+		<ItemGroup>
+			<TLMRoadDefaultFiles Include="RoadDefaults\*.tlm.txt" />
+		</ItemGroup>
+		<Copy SourceFiles="@(TLMRoadDefaultFiles)" DestinationFolder="$(OutDir)" Condition="'@(TLMRoadDefaultFiles)' != ''" />
+		<Message Text="[CopyRoadDefaults] Copied into $(OutDir): @(TLMRoadDefaultFiles)" Importance="high" Condition="'@(TLMRoadDefaultFiles)' != ''" />
+	</Target>
+
 </Project>
