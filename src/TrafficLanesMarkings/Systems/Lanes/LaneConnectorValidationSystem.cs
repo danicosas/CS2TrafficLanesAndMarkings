@@ -12,10 +12,11 @@ namespace TrafficLanesMarkings.Systems.Lanes
     /// <summary>
     /// Keeps lane connectors, lane arrows and priority signs honest when roads change under
     /// them. Connectors and arrows name a lane by its edge and its index in that edge's lane
-    /// layout; when the edge is bulldozed, split, replaced or upgraded to another layout, that
+    /// layout; when the edge is bulldozed, joined to another or upgraded to another layout, that
     /// name no longer means the lane the player picked, and the entry is dropped. A priority
-    /// sign or junction rule names only its road and is dropped when that road no longer meets the junction. Nothing is migrated, as in TM:PE: the lanes it
-    /// covered go back to the game's connections.
+    /// sign or junction rule names only its road and is dropped when that road no longer meets
+    /// the junction. The lanes it covered go back to the game's connections. What named a road
+    /// that was split names its piece by now: <see cref="SegmentRuleSystem"/> runs first.
     ///
     /// Runs on junctions that are being rebuilt this frame, in the same phase as
     /// <see cref="CustomLaneSystem"/> and before it, so the lane system never sees a stale

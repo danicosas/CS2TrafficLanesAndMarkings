@@ -543,6 +543,7 @@ namespace TrafficLanesMarkings.Utilities
                     {
                         connectors.RemoveAt(i);
                         removed++;
+                        DroppedSettings.Add(DroppedKind.LaneConnector);
                     }
                 }
                 if (connectors.Length == 0) em.RemoveComponent<LaneConnector>(node);
@@ -556,6 +557,7 @@ namespace TrafficLanesMarkings.Utilities
                     {
                         arrows.RemoveAt(i);
                         removed++;
+                        DroppedSettings.Add(DroppedKind.LaneArrow);
                     }
                 }
                 if (arrows.Length == 0) em.RemoveComponent<LaneArrow>(node);
@@ -569,6 +571,7 @@ namespace TrafficLanesMarkings.Utilities
                     {
                         signs.RemoveAt(i);
                         removed++;
+                        DroppedSettings.Add(DroppedKind.PrioritySign);
                     }
                 }
                 if (signs.Length == 0) em.RemoveComponent<PrioritySign>(node);
@@ -582,6 +585,7 @@ namespace TrafficLanesMarkings.Utilities
                     {
                         rules.RemoveAt(i);
                         removed++;
+                        DroppedSettings.Add(DroppedKind.JunctionRule);
                     }
                 }
                 if (rules.Length == 0) em.RemoveComponent<JunctionRule>(node);

@@ -17,8 +17,9 @@ namespace TrafficLanesMarkings.Systems.Signals
     ///
     ///   - the junction lost its lights (Toggle Traffic Lights, the game's road tools, a
     ///     policy, "remove all") or became a level crossing: the program goes;
-    ///   - a road was removed (or split, which replaces the edge): the lights stored for it
-    ///     go, with one log line; a program left with nothing green goes too;
+    ///   - a road was removed (or joined to another, which replaces the edge): the lights
+    ///     stored for it go, with one log line; a program left with nothing green goes too.
+    ///     After a split they name the road's piece by now (JunctionCarryOver);
     ///   - a road was added: it is red in every step until the player sets it, one log line;
     ///   - a group whose leader went is led by its first remaining member.
     ///
@@ -74,6 +75,9 @@ namespace TrafficLanesMarkings.Systems.Signals
             if (!TrafficLightProgramUtils.CanHaveProgram(em, node))
             {
                 TrafficLightProgramUtils.Remove(em, node, "the junction has no traffic lights of its own any more");
+                // Applied: a tool of the game changed the junction this frame. Without it the
+                // lights went for another reason (a policy, a reset), which is no road change.
+                if (em.HasComponent<Applied>(node)) DroppedSettings.Add(DroppedKind.TrafficLightProgram);
                 return;
             }
 
@@ -110,8 +114,10 @@ namespace TrafficLanesMarkings.Systems.Signals
                 if (!anyGreen)
                 {
                     TrafficLightProgramUtils.Remove(em, node, "no light is green in any step after a road changed");
+                    DroppedSettings.Add(DroppedKind.TrafficLightProgram);
                     return;
                 }
+                DroppedSettings.Add(DroppedKind.TrafficLightRoad, _dropped.Count);
             }
             int roads = _roads.Count;
             if (roads > program.approachCount && program.approachCount > 0)

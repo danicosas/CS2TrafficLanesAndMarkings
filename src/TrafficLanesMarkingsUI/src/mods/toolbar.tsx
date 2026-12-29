@@ -24,6 +24,7 @@ import {
   MANUAL_TRAFFIC_LIGHTS_TOOL_KEY,
   TIMED_TRAFFIC_LIGHTS_TOOL_KEY,
   ADJUST_ROADS_TOOL_KEY,
+  EDIT_NETWORK_TOOL_KEY,
   ToolButtonVM,
   ToolboxLayoutVM,
 } from "../hooks/useToolbar";
@@ -60,6 +61,7 @@ import vehicleRestrictionsIconSrc from "../assets/vehicle-restrictions-tool.svg"
 import manualTrafficLightsIconSrc from "../assets/manual-traffic-lights-tool.svg";
 import timedTrafficLightsIconSrc from "../assets/timed-traffic-lights-tool.svg";
 import adjustRoadsIconSrc from "../assets/adjust-roads-tool.svg";
+import editNetworkIconSrc from "../assets/edit-network-tool.svg";
 import cityIconSrc from "../assets/city-settings-tool.svg";
 import { SpeedPalette } from "./speed-palette";
 import { CityWindow } from "./city-window";
@@ -126,6 +128,11 @@ const TOOLS: Record<string, { icon: string; tooltip: StringKey; name: StringKey 
     icon: adjustRoadsIconSrc,
     tooltip: "toolbar.tool.adjustRoads.tooltip",
     name: "toolbar.tool.adjustRoads.name",
+  },
+  [EDIT_NETWORK_TOOL_KEY]: {
+    icon: editNetworkIconSrc,
+    tooltip: "toolbar.tool.editNetwork.tooltip",
+    name: "toolbar.tool.editNetwork.name",
   },
 };
 
@@ -293,6 +300,11 @@ const HINTS: Record<string, StringKey[]> = {
     "hint.adjustRoads.remove",
     "hint.common.rightClickBack",
   ],
+  "editNetwork": [
+    "hint.editNetwork.click",
+    "hint.editNetwork.keeps",
+    "hint.common.rightClickClose",
+  ],
   "laneConnectors.lane": [
     "hint.laneConnectors.target",
     "hint.laneConnectors.rule",
@@ -374,6 +386,11 @@ export const MESSAGES: Record<string, StringKey> = {
   "adjustRoads.noJoin": "message.adjustRoads.noJoin",
   "adjustRoads.routeLost": "message.adjustRoads.routeLost",
   "adjustRoads.street": "message.adjustRoads.street",
+  "editNetwork.tooClose": "message.editNetwork.tooClose",
+  "editNetwork.notRoad": "message.editNetwork.notRoad",
+  "editNetwork.owned": "message.editNetwork.owned",
+  "editNetwork.unsupported": "message.editNetwork.unsupported",
+  "editNetwork.refused": "message.editNetwork.refused",
 };
 
 // Shown when no tool is active.

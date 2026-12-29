@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Edit Network tool button: a road with a node in its middle and a plus above it.
+       White-on-transparent to match the other tool box icons. -->
+  <path d="M4 33 H16 M32 33 H44" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="24" cy="33" r="6.5" stroke="#ffffff" stroke-width="3.5"/>
+  <path d="M24 6 V20 M17 13 H31" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

@@ -56,10 +56,10 @@ namespace TrafficLanesMarkings
             if (GameManager.instance.modManager.TryGetExecutableAsset(this, out var asset))
                 log.Info($"Current mod asset at {asset.path}");
 
-            // Other mods. By name (ModConflicts.kKnownMods; the original Town Road Lane is the
-            // first entry) and by behaviour: a game system TLM replaces that is already
-            // disabled belongs to another mod, and two replacements of one system must never
-            // run together.
+            // Other mods. By name (ModConflicts.kKnownMods) and by behaviour: a game system TLM
+            // replaces that is already disabled belongs to another mod, and two replacements of
+            // one system must never run together. The original Town Road Lane is the exception:
+            // TLM takes its job over (ModConflicts.TownRoadLane.cs).
             var world = updateSystem.World;
             ModConflicts.Scan();
             if (ModConflicts.StopAll)
@@ -67,7 +67,7 @@ namespace TrafficLanesMarkings
                 WarnNotRunning(ModConflicts.StopReason);
                 return;
             }
-            if (!ModConflicts.IsFree<SecondaryLaneSystem>(world))
+            if (!ModConflicts.TownRoadLaneInstalled && !ModConflicts.IsFree<SecondaryLaneSystem>(world))
             {
                 WarnNotRunning("Another mod has already switched off the game's lane-marking system to replace it, and two replacements cannot run together.");
                 return;
@@ -86,7 +86,7 @@ namespace TrafficLanesMarkings
             AssetDatabase.global.LoadSettings(nameof(TrafficLanesMarkings), Settings, settingDefaults);
             // A decode failure silently falls back to SetDefaults(), so log what the load actually
             // produced; user reports then show the real state.
-            log.Info($"settings loaded: edge={Settings.EdgeLineEnabled}/{Settings.EdgeLineStyle}, parking={Settings.ParkingMarkingsEnabled}/{Settings.ParkingLineStyle}/{Settings.ParkingEndStyle}, pins='{Settings.PinnedLineStylesCsv}'/'{Settings.PinnedAreaStylesCsv}'");
+            log.Info($"settings loaded: edge={Settings.EdgeLineEnabled}/{Settings.EdgeLineStyle}, parking={Settings.ParkingMarkingsEnabled}/{Settings.ParkingLineStyle}/{Settings.ParkingEndStyle}, pins='{Settings.PinnedLineStylesCsv}'/'{Settings.PinnedAreaStylesCsv}', other mods={Settings.OtherModLanes}");
             if (Settings.VerboseLogging)
             {
                 log.effectivenessLevel = Level.Debug;
@@ -120,15 +120,17 @@ namespace TrafficLanesMarkings
             updateSystem.UpdateAt<ParkingLineCloneSystem>(SystemUpdatePhase.PrefabUpdate);
 
             // Per-city settings (feature switches, policies). Created before anything reads
-            // them; the store has no update of its own. ModConflictSystem looks at the
-            // replaced systems again once the first city has loaded.
+            // them; the store has no update of its own. The watchdog looks from the moment every
+            // mod has loaded, every frame, whether TLM's copies of the replaced systems are still
+            // the ones that run; ModConflictSystem has it look at the key moments of a load.
             world.GetOrCreateSystemManaged<CitySettingsSystem>();
             world.GetOrCreateSystemManaged<ModConflictSystem>();
+            ModConflicts.StartWatching(world);
 
             // The secondary lane pass (markings). LaneSystem is replaced further down. Every
             // game system TLM replaces is disabled through ModConflicts.Claim, which also
-            // puts it under the check after the first city load.
-            ModConflicts.Claim<SecondaryLaneSystem, CustomSecondaryLaneSystem>(world, MarkingNodeToolSystem.kToolKey);
+            // puts it under the watchdog.
+            ModConflicts.Claim<SecondaryLaneSystem, CustomSecondaryLaneSystem>(world, ModConflicts.Job.Markings, SystemUpdatePhase.Modification4B, MarkingNodeToolSystem.kToolKey);
 
             // Must run in Modification4B, where vanilla SecondaryLaneSystem runs and
             // AllowBarrier<ModificationBarrier4B> applies (Game.Common.SystemOrder). In Modification4,
@@ -155,24 +157,21 @@ namespace TrafficLanesMarkings
             // AllowBarrier<ModificationBarrier4> applies. The hidden UseVanillaLaneSystem
             // setting leaves the game's own system in place, as a way back if the copy
             // misbehaves after a game patch. The same path is taken for this session when
-            // another mod replaces LaneSystem: a known one is installed, or the system was
-            // already disabled when TLM loaded.
+            // another mod replaces LaneSystem (a known one is installed, or the system was
+            // already disabled when TLM loaded), unless the player chose that TLM builds the
+            // lanes: then TLM claims the job as when it is alone, and the watchdog switches the
+            // other mod's lane builder off once every mod has loaded.
             bool useVanillaLanes = Settings.UseVanillaLaneSystem;
             if (useVanillaLanes)
             {
                 log.Warn("UseVanillaLaneSystem is set: vanilla LaneSystem left in place, TLM lane tools will not work");
             }
-            else if (ModConflicts.StopLaneSystem)
+            else if (ModConflicts.StopLaneSystem && !ModConflicts.TlmBuildsLanes)
             {
                 useVanillaLanes = true;
-                log.Warn("another mod replaces LaneSystem: left to it, TLM lane tools will not work this session");
-                ModConflicts.Show("Traffic, Lanes & Markings: running as a markings mod",
-                    ModConflicts.StopReason
-                    + "\n\nStill working: the marking editor and every marking feature, traffic lights (toggle, manual and timed), parking restrictions, vehicle restrictions, pedestrian crossings and City settings."
-                    + "\n\nOff for this session: Lane Connectors, Lane Arrows, Priority Signs, Speed Limits, and the U-turn, lane changing and turn on red rules and policies. Use the other mod for those."
-                    + "\n\nTo get them back in Traffic, Lanes & Markings, remove or disable the other mod and restart the game.");
+                ModConflicts.LeaveLanes<LaneSystem, CustomLaneSystem>(world, SystemUpdatePhase.Modification4);
             }
-            else if (!ModConflicts.Claim<LaneSystem, CustomLaneSystem>(world, LaneConnectorToolSystem.kToolKey, LaneArrowToolSystem.kToolKey, PrioritySignToolSystem.kToolKey, SpeedLimitToolSystem.kToolKey))
+            else if (!ModConflicts.Claim<LaneSystem, CustomLaneSystem>(world, ModConflicts.Job.Lanes, SystemUpdatePhase.Modification4, LaneConnectorToolSystem.kToolKey, LaneArrowToolSystem.kToolKey, PrioritySignToolSystem.kToolKey, SpeedLimitToolSystem.kToolKey))
             {
                 useVanillaLanes = true;
             }
@@ -183,12 +182,13 @@ namespace TrafficLanesMarkings
             }
             else
             {
+                // After a split, hands the settings of the old road to its pieces.
+                updateSystem.UpdateAt<SegmentRuleSystem>(SystemUpdatePhase.Modification4);
                 // Drops lane connectors whose road was removed or changed its lanes. Same
                 // phase as the lane system and before it, because it is registered first:
                 // the game's UpdateSystem runs a phase's systems in registration order and
                 // does not read [UpdateBefore] / [UpdateAfter].
                 updateSystem.UpdateAt<LaneConnectorValidationSystem>(SystemUpdatePhase.Modification4);
-                updateSystem.UpdateAt<SegmentRuleSystem>(SystemUpdatePhase.Modification4);
                 updateSystem.UpdateAt<CustomLaneSystem>(SystemUpdatePhase.Modification4);
                 log.Info("CustomLaneSystem registered at Modification4");
             }
@@ -261,7 +261,7 @@ namespace TrafficLanesMarkings
             {
                 log.Warn("UseVanillaLanesModifiedSystem is set: vanilla LanesModifiedSystem left in place, Vehicle Restrictions will not work");
             }
-            else if (ModConflicts.Claim<LanesModifiedSystem, CustomLanesModifiedSystem>(world, VehicleRestrictionToolSystem.kToolKey))
+            else if (ModConflicts.Claim<LanesModifiedSystem, CustomLanesModifiedSystem>(world, ModConflicts.Job.Routes, SystemUpdatePhase.ModificationEnd, VehicleRestrictionToolSystem.kToolKey))
             {
                 updateSystem.UpdateAfter<CustomLanesModifiedSystem, LanesModifiedSystem>(SystemUpdatePhase.ModificationEnd);
                 updateSystem.UpdateAt<VehicleRestrictionToolSystem>(SystemUpdatePhase.ToolUpdate);
@@ -272,10 +272,14 @@ namespace TrafficLanesMarkings
             }
             // Adjust Roads: bundles of the other tools' rules along a route. It writes only
             // through their utilities and leaves out the parts whose tool is not running, so
-            // it is registered with either lane system; last in the tool box. Its overlay
-            // draws the route on the road.
+            // it is registered with either lane system. Its overlay draws the route on the
+            // road.
             updateSystem.UpdateAt<AdjustRoadsToolSystem>(SystemUpdatePhase.ToolUpdate);
             updateSystem.UpdateAt<AdjustRoadsOverlaySystem>(SystemUpdatePhase.Rendering);
+            // Edit Network: changes the roads through the game's own road-building steps and
+            // needs nothing of the lane system, so it is registered with either one; last in
+            // the tool box.
+            updateSystem.UpdateAt<EditNetworkToolSystem>(SystemUpdatePhase.ToolUpdate);
             updateSystem.UpdateAt<TLMToolHotkeySystem>(SystemUpdatePhase.Modification1);
             // Carries out the options page's "remove all traffic lights". Modification1, so
             // the junctions it tags are rebuilt by the game in the same frame.
@@ -349,6 +353,7 @@ namespace TrafficLanesMarkings
         public void OnDispose()
         {
             log.Info(nameof(OnDispose));
+            ModConflicts.StopWatching();
             RoadTypeFileSystem.Unsubscribe();
             if (Settings != null)
             {

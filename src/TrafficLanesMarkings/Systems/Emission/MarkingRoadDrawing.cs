@@ -258,13 +258,14 @@ namespace TrafficLanesMarkings.Systems.Emission
         /// lines with both dots on the piece (with their parts' styles and visibility), the fills
         /// with every vertex there, and the dot offsets. A line across the cut is dropped, and so
         /// is a fill across it. Called from SegmentRuleSystem through
-        /// <see cref="MarkingEdgeLines.CarryOver"/>.</summary>
-        public static void CarryOver(EntityManager em, Entity from, Entity piece, bool sameWay)
+        /// <see cref="MarkingEdgeLines.CarryOver"/>. Returns how many lines and fills the piece
+        /// got.</summary>
+        public static int CarryOver(EntityManager em, Entity from, Entity piece, bool sameWay)
         {
-            if (!em.HasBuffer<MarkingLine>(from) && !em.HasBuffer<MarkingArea>(from) && !em.HasBuffer<MarkingPointOffset>(from)) return;
-            if (em.HasBuffer<MarkingLine>(piece) || em.HasBuffer<MarkingArea>(piece)) return;
+            if (!em.HasBuffer<MarkingLine>(from) && !em.HasBuffer<MarkingArea>(from) && !em.HasBuffer<MarkingPointOffset>(from)) return 0;
+            if (em.HasBuffer<MarkingLine>(piece) || em.HasBuffer<MarkingArea>(piece)) return 0;
             MapForPiece(em, from, piece, sameWay, s_Map);
-            if (s_Map.Count == 0) return;
+            if (s_Map.Count == 0) return 0;
 
             int lines = 0, dropped = 0;
             s_LineMap.Clear();
@@ -314,6 +315,16 @@ namespace TrafficLanesMarkings.Systems.Emission
 
             if (lines + areas > 0 || dropped + areasDropped > 0)
                 Mod.log.Debug($"road markings: edge {from.Index} → piece {piece.Index}: {lines} line(s) and {areas} fill(s) carried, {dropped} line(s) and {areasDropped} fill(s) not on this piece");
+            return lines + areas;
+        }
+
+        /// <summary>How many lines and fills are drawn on the road.</summary>
+        public static int CountDrawn(EntityManager em, Entity edge)
+        {
+            int count = 0;
+            if (em.HasBuffer<MarkingLine>(edge)) count += em.GetBuffer<MarkingLine>(edge, isReadOnly: true).Length;
+            if (em.HasBuffer<MarkingArea>(edge)) count += em.GetBuffer<MarkingArea>(edge, isReadOnly: true).Length;
+            return count;
         }
 
         /// <summary>The parts of a line, so the piece's topology inherits their styles and

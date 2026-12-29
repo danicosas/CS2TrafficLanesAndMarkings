@@ -171,13 +171,14 @@ namespace TrafficLanesMarkings.Systems.Emission
         /// <summary>Copies the road's settings to a piece of it after a split (SegmentRuleSystem).
         /// Lateral positions are seen along the edge, so they are mirrored for a piece that runs
         /// the other way; a setting whose line the piece does not have (another lane layout) is
-        /// left behind.</summary>
-        public static void CarryOver(EntityManager em, Entity from, Entity piece, bool sameWay)
+        /// left behind. Returns how many of the lines and fills drawn on the road the piece
+        /// got.</summary>
+        public static int CarryOver(EntityManager em, Entity from, Entity piece, bool sameWay)
         {
-            MarkingRoadDrawing.CarryOver(em, from, piece, sameWay);
+            int drawn = MarkingRoadDrawing.CarryOver(em, from, piece, sameWay);
             if (em.HasComponent<MarkingOverride>(from) && !em.HasComponent<MarkingOverride>(piece))
                 em.AddComponentData(piece, em.GetComponentData<MarkingOverride>(from));
-            if (!em.HasBuffer<MarkingEdgeLine>(from) || em.HasBuffer<MarkingEdgeLine>(piece)) return;
+            if (!em.HasBuffer<MarkingEdgeLine>(from) || em.HasBuffer<MarkingEdgeLine>(piece)) return drawn;
 
             uint signature = LaneConnectorUtils.Signature(em, piece);
             s_Scratch.Clear();
@@ -190,9 +191,10 @@ namespace TrafficLanesMarkings.Systems.Emission
                 s_Scratch.Add(entry);
             }
             FilterToBoundaries(em, piece, s_Scratch);
-            if (s_Scratch.Count == 0) return;
+            if (s_Scratch.Count == 0) return drawn;
             var target = em.AddBuffer<MarkingEdgeLine>(piece);
             for (int i = 0; i < s_Scratch.Count; i++) target.Add(s_Scratch[i]);
+            return drawn;
         }
 
         private static readonly List<float> s_Boundaries = new List<float>();

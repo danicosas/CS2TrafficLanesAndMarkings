@@ -122,6 +122,7 @@ namespace TrafficLanesMarkings.Systems.UI
             // Stage new values first, then let the base flush them: at most one push per binding
             // per frame, and only on a real change.
             RebuildBindings();
+            DroppedSettings.ShowNotice();
             base.OnUpdate();
         }
 

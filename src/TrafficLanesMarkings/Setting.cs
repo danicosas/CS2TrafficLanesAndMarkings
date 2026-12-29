@@ -20,8 +20,8 @@ namespace TrafficLanesMarkings
     /// keybind group).
     /// </summary>
     [FileLocation(nameof(TrafficLanesMarkings))]
-    [SettingsUIGroupOrder(kEdgeGroup, kParkingGroup, kAutoMarkingsGroup, kSegmentGroup, kSegmentDevGroup, kInterfaceGroup, kOverlayGroup, kMaintenanceGroup, kKeybindGroup)]
-    [SettingsUIShowGroupName(kEdgeGroup, kParkingGroup, kAutoMarkingsGroup, kSegmentGroup, kSegmentDevGroup, kInterfaceGroup, kOverlayGroup, kMaintenanceGroup, kKeybindGroup)]
+    [SettingsUIGroupOrder(kEdgeGroup, kParkingGroup, kAutoMarkingsGroup, kSegmentGroup, kSegmentDevGroup, kInterfaceGroup, kOverlayGroup, kOtherModsGroup, kMaintenanceGroup, kKeybindGroup)]
+    [SettingsUIShowGroupName(kEdgeGroup, kParkingGroup, kAutoMarkingsGroup, kSegmentGroup, kSegmentDevGroup, kInterfaceGroup, kOverlayGroup, kOtherModsGroup, kMaintenanceGroup, kKeybindGroup)]
     [SettingsUIKeyboardAction(ToggleToolbox, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ToggleMarkingTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ToggleTrafficLightTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
@@ -35,6 +35,7 @@ namespace TrafficLanesMarkings
     [SettingsUIKeyboardAction(ToggleManualTrafficLightTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ToggleTimedTrafficLightTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ToggleAdjustRoadsTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(ToggleEditNetworkTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(SpeedLimitUp, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(SpeedLimitDown, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(SpeedLimitUnlimited, Usages.kToolUsage)]
@@ -61,6 +62,7 @@ namespace TrafficLanesMarkings
         public const string kSegmentDevGroup = "SegmentSplitDev";
         public const string kInterfaceGroup = "Interface";
         public const string kOverlayGroup = "Overlays";
+        public const string kOtherModsGroup = "OtherMods";
         public const string kMaintenanceGroup = "Maintenance";
         public const string kKeybindGroup = "Keybinds";
 
@@ -81,6 +83,7 @@ namespace TrafficLanesMarkings
         public const string ToggleManualTrafficLightTool = "ToggleManualTrafficLightTool";
         public const string ToggleTimedTrafficLightTool = "ToggleTimedTrafficLightTool";
         public const string ToggleAdjustRoadsTool = "ToggleAdjustRoadsTool";
+        public const string ToggleEditNetworkTool = "ToggleEditNetworkTool";
 
         // Speed Limits: step the picked speed up or down, or pick "no limit".
         // Usages.kToolUsage; the tool enables them only while it is active.
@@ -271,6 +274,19 @@ namespace TrafficLanesMarkings
         [SettingsUISection(kSection, kOverlayGroup)]
         public bool PersistentTrafficLightPrograms { get; set; } = false;
 
+        // Other mods.
+
+        // Who builds the lanes when another mod does it too (Systems/City/ModConflicts.cs). Also
+        // set by the buttons of the dialog that asks. Which lane system runs is settled when the
+        // game starts, so a change counts from the next start.
+        [SettingsUISection(kSection, kOtherModsGroup)]
+        public OtherModLanesEnum OtherModLanes { get; set; } = OtherModLanesEnum.AskMe;
+
+        // Who runs the traffic lights when another mod does it too (ModConflicts.Lights.cs). Read
+        // once per session, when every mod has loaded; an answer in the dialog counts at once.
+        [SettingsUISection(kSection, kOtherModsGroup)]
+        public OtherModLightsEnum OtherModLights { get; set; } = OtherModLightsEnum.AskMe;
+
         // Maintenance: one-off actions on the loaded city.
 
         // Queued, then carried out by TrafficLightMaintenanceSystem. Level crossings keep
@@ -422,6 +438,17 @@ namespace TrafficLanesMarkings
             }
         }
 
+        [SettingsUIButton]
+        [SettingsUISection(kSection, kKeybindGroup)]
+        public bool ActivateEditNetworkTool
+        {
+            set
+            {
+                Mod.log.Debug("settings button: activate edit network tool");
+                TLMToolHotkeySystem.RequestToggle(EditNetworkToolSystem.kToolKey);
+            }
+        }
+
         // The tool box itself, first of the key rows.
         [SettingsUISection(kSection, kKeybindGroup)]
         [SettingsUIKeyboardBinding(BindingKeyboard.B, ToggleToolbox, ctrl: true, shift: true)]
@@ -474,6 +501,10 @@ namespace TrafficLanesMarkings
         [SettingsUISection(kSection, kKeybindGroup)]
         [SettingsUIKeyboardBinding(BindingKeyboard.R, ToggleAdjustRoadsTool, ctrl: true, shift: true)]
         public ProxyBinding ToggleAdjustRoadsToolBinding { get; set; }
+
+        [SettingsUISection(kSection, kKeybindGroup)]
+        [SettingsUIKeyboardBinding(BindingKeyboard.E, ToggleEditNetworkTool, ctrl: true, shift: true)]
+        public ProxyBinding ToggleEditNetworkToolBinding { get; set; }
 
         [SettingsUISection(kSection, kKeybindGroup)]
         [SettingsUIKeyboardBinding(BindingKeyboard.Equals, SpeedLimitUp)]
@@ -625,6 +656,8 @@ namespace TrafficLanesMarkings
             PersistentParkingRestrictions = false;
             PersistentVehicleRestrictions = false;
             PersistentTrafficLightPrograms = false;
+            OtherModLanes = OtherModLanesEnum.AskMe;
+            OtherModLights = OtherModLightsEnum.AskMe;
             UseVanillaLanesModifiedSystem = false;
             SpeedUnitMph = false;
             UseVanillaLaneSystem = false;
@@ -679,6 +712,30 @@ namespace TrafficLanesMarkings
             ParkingEndStyleEnum.BlueSolid_G87 => kG87 + "RM Line Blue NetLaneDecal_RenderPrefab",
             _ => "White Solid Line Mesh",
         };
+
+        // Saved in the settings file: only add at the end.
+        public enum OtherModLanesEnum
+        {
+            /// <summary>The other mod builds them this session, and a dialog asks.</summary>
+            AskMe,
+            /// <summary>The other mod builds them; TLM does markings only.</summary>
+            OtherMod,
+            /// <summary>TLM builds them; the other mod's lane builder is switched off.</summary>
+            TLM,
+        }
+
+        // Saved in the settings file: only add at the end.
+        public enum OtherModLightsEnum
+        {
+            /// <summary>Both run, and a dialog asks.</summary>
+            AskMe,
+            /// <summary>The other mod runs them; TLM's manual and timed lights are off.</summary>
+            OtherMod,
+            /// <summary>TLM runs them. Not possible with the mods known today: asks, as AskMe.</summary>
+            TLM,
+            /// <summary>Both run, and nothing is asked.</summary>
+            Both,
+        }
 
         public enum EdgeLineStyleEnum
         {

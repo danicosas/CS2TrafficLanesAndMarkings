@@ -60,6 +60,7 @@ export const VEHICLE_RESTRICTIONS_TOOL_KEY = "vehicleRestrictions";
 export const MANUAL_TRAFFIC_LIGHTS_TOOL_KEY = "manualTrafficLights";
 export const TIMED_TRAFFIC_LIGHTS_TOOL_KEY = "timedTrafficLights";
 export const ADJUST_ROADS_TOOL_KEY = "adjustRoads";
+export const EDIT_NETWORK_TOOL_KEY = "editNetwork";
 
 const EMPTY: ToolbarVM = { tools: [], toolboxTick: 0 };
 const DEFAULT_LAYOUT: ToolboxLayoutVM = { x: -1, y: -1, w: 0, h: 0 };

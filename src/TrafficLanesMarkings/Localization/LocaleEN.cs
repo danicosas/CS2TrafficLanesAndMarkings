@@ -8,6 +8,12 @@ namespace TrafficLanesMarkings.Localization
         private readonly TLMSetting _setting;
         public LocaleEN(TLMSetting setting) { _setting = setting; }
 
+        /// <summary>The id of a text of the messages about other mods (ModConflicts.Messages.cs).</summary>
+        public static string OtherModsId(string name) => $"TrafficLanesMarkings.OtherMods[{name}]";
+
+        /// <summary>The id of a text of the notice about dropped settings (DroppedSettings.cs).</summary>
+        public static string DroppedId(string name) => $"TrafficLanesMarkings.Dropped[{name}]";
+
         public IEnumerable<KeyValuePair<string, string>> ReadEntries(IList<IDictionaryEntryError> errors, Dictionary<string, int> indexCounts)
         {
             return new Dictionary<string, string>
@@ -29,6 +35,97 @@ namespace TrafficLanesMarkings.Localization
                 { _setting.GetOptionGroupLocaleID(TLMSetting.kKeybindGroup), "Tools and keybinds" },
 
                 { _setting.GetOptionGroupLocaleID(TLMSetting.kOverlayGroup), "Overlays" },
+                { _setting.GetOptionGroupLocaleID(TLMSetting.kOtherModsGroup), "Other mods" },
+
+                { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.OtherModLanes)), "When another mod builds the lanes" },
+                { _setting.GetOptionDescLocaleID(nameof(TLMSetting.OtherModLanes)),
+                    "Only one mod can build the game's traffic lanes. This decides who does it when another mod, such as Traffic, wants to as well. Ask me: the other mod builds them for now, and a message lets you choose. The other mod builds them: Lane Connectors, Lane Arrows, Priority Signs and Speed Limits are off in Traffic, Lanes & Markings, and so are its U-turn, lane changing and turn on red rules; markings and everything else keep working. Traffic, Lanes & Markings builds them: the other mod's lane builder is switched off, so its lane tools and the lane rules made with it do nothing. Takes effect the next time you start the game. Without such a mod this option changes nothing." },
+                { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLanesEnum.AskMe), "Ask me" },
+                { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLanesEnum.OtherMod), "The other mod builds them (TLM does markings only)" },
+                { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLanesEnum.TLM), "TLM builds them" },
+
+                { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.OtherModLights)), "When another mod runs the traffic lights" },
+                { _setting.GetOptionDescLocaleID(nameof(TLMSetting.OtherModLights)),
+                    "Decides who runs the traffic lights when another mod, such as Traffic Lights Enhancement or Traffic Manager, does it as well. Ask me: both run for now, and a message lets you choose. The other mod runs them: Manual and Timed Traffic Lights are off in Traffic, Lanes & Markings; what you set up with them stays saved, and Toggle Traffic Lights and turn on red keep working. TLM runs them: not possible with Traffic Lights Enhancement or Traffic Manager, so with those you are asked again. Run both: both mods run and you are not asked. Takes effect the next time you start the game. Without such a mod this option changes nothing." },
+                { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLightsEnum.AskMe), "Ask me" },
+                { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLightsEnum.OtherMod), "The other mod runs them (TLM's light tools off)" },
+                { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLightsEnum.TLM), "TLM runs them" },
+                { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLightsEnum.Both), "Run both" },
+
+                // The messages about other mods. {NAME} and {MOD}: the mod it is about ({MOD}
+                // reads "the other mod" when TLM could not tell which); {BUILDER}: the mod that
+                // does, or did, the job; {PART}: one of the Part texts; {LIST}: mod names.
+                { OtherModsId("Title.Disabled"), "TLM WAS EXTERNALLY DISABLED" },
+                { OtherModsId("Title.Patched"), "ANOTHER MOD CHANGES HOW TLM WORKS" },
+                { OtherModsId("Title.SameJob"), "ANOTHER MOD DOES THE SAME JOB AS TLM" },
+                { OtherModsId("Part.Lanes"), "lane system" },
+                { OtherModsId("Part.Routes"), "route system" },
+                { OtherModsId("Part.Markings"), "road marking system" },
+                { OtherModsId("NoName"), "TLM could not tell which one" },
+                { OtherModsId("OtherMod"), "the other mod" },
+                { OtherModsId("Body.DisabledLikely"), "TLM's {PART} was turned off behind the scenes, and not by TLM. Most likely it was {NAME}, another installed mod that does the same job; TLM cannot know for certain. TLM is not broken, it was switched off from outside." },
+                { OtherModsId("Body.DisabledUnknown"), "Another installed mod turned off TLM's {PART} behind the scenes without telling you, and TLM could not tell which mod it was. TLM is not broken, it was switched off from outside." },
+                { OtherModsId("Body.Lookalikes"), "Installed mods with a part that looks like TLM's {PART}, which does not prove anything: {LIST}." },
+                { OtherModsId("Body.GameBack"), "Another installed mod switched the game's own {PART} back on next to TLM's, and TLM could not tell which mod it was. Only one of the two can run: both at once can crash the game." },
+                { OtherModsId("Body.SecondBuilder"), "Another installed mod ({NAME}) runs its own {PART} next to TLM's. Only one of the two can run: both at once can crash the game. TLM is not broken." },
+                { OtherModsId("Body.Patched"), "Another installed mod ({NAME}) has changed TLM's {PART} from the inside and can stop it from working, without telling you. TLM is not broken." },
+                { OtherModsId("Body.Left"), "Another installed mod ({NAME}) does the same job as TLM's {PART}, and only one mod can do it. TLM is not broken: it left the job to {MOD} when the game started." },
+                { OtherModsId("Now.Mod"), "For this session {BUILDER} does the job, and TLM's {PART} is off." },
+                { OtherModsId("Now.Game"), "For this session the game's own {PART} does the job, and TLM's is off." },
+                { OtherModsId("Now.Tlm"), "TLM found no other mod doing the job right now, so TLM's own {PART} is on and does it for this session." },
+                { OtherModsId("Done.SwitchedOn"), "As you chose in the options, TLM switched its own {PART} back on." },
+                { OtherModsId("Done.GameOff"), "TLM switched the game's own off again, so TLM's does the job." },
+                { OtherModsId("Done.StoodDown"), "As you chose in the options, TLM's own {PART} does the job, and that of {BUILDER} was switched off for this session." },
+                { OtherModsId("Done.Unpatched"), "TLM took that change out again for this session." },
+                { OtherModsId("Done.PatchLeft"), "TLM could not take that change out. If new roads get no lanes, remove {MOD} and restart the game." },
+                { OtherModsId("Lost.Tlm.Lanes"), "If you keep {MOD}, these do not work in TLM: Lane Connectors, Lane Arrows, Priority Signs, Speed Limits, and the U-turn, lane changing and turn on red rules and policies. Still working: the marking editor and every marking feature, traffic lights (toggle, manual and timed), parking restrictions, vehicle restrictions, pedestrian crossings and City settings." },
+                { OtherModsId("Lost.Tlm.Routes"), "If you keep {MOD}, Vehicle Restrictions and the bus lane policy do not work in TLM. Everything else keeps working." },
+                { OtherModsId("Lost.Tlm.Markings"), "The marking editor is off until the game is restarted." },
+                { OtherModsId("Lost.IfTlm.Lanes"), "If TLM takes over, the lane tools of {MOD} and the lane rules made with it do not work." },
+                { OtherModsId("Lost.IfTlm.Routes"), "If TLM takes over, the route system of {MOD} and what it does for vehicles do not work." },
+                { OtherModsId("Lost.Other"), "The lane tools of {BUILDER} and the lane rules made with it do not work this session." },
+                { OtherModsId("When.Tlm"), "RESTART NEEDED: if you let TLM take over, restart the game. Until the restart nothing changes." },
+                { OtherModsId("When.Keep"), "TLM keeps doing the job until you close the game. Keeping {MOD} takes effect the next time you start it." },
+                { OtherModsId("Where"), "You can change this choice in Options > Traffic, Lanes & Markings > Other mods; a change there counts from the next start of the game." },
+                { OtherModsId("Button.Keep.Lanes"), "Keep {MOD} (TLM markings only)" },
+                { OtherModsId("Button.Keep.Routes"), "Keep {MOD} (no vehicle restrictions in TLM)" },
+                { OtherModsId("Button.Tlm"), "Let TLM take over" },
+                { OtherModsId("Button.Tlm.Restart"), "Let TLM take over (needs a restart)" },
+                { OtherModsId("TownRoadLane.Title"), "Traffic, Lanes & Markings: Town Road Lane is installed" },
+                { OtherModsId("TownRoadLane.Body"), "TLM does the job of Town Road Lane and has switched its marking system off for this session. The tools of Town Road Lane will not work. TLM does not take over markings you drew with it: draw those again in TLM. Please unsubscribe from Town Road Lane." },
+                { OtherModsId("Lights.Title"), "ANOTHER MOD RUNS TRAFFIC LIGHTS TOO" },
+                { OtherModsId("Lights.When"), "NO RESTART NEEDED: your answer counts right away." },
+                { OtherModsId("Lights.Body"), "Another installed mod ({MOD}) runs its own traffic lights, and TLM has Manual and Timed Traffic Lights. Both can control the lights of the same junction. Until you choose, both run." },
+                { OtherModsId("Lights.IfMod"), "If {MOD} runs them, Manual and Timed Traffic Lights are off in TLM. The lights you set up with them stay saved but do nothing. Toggle Traffic Lights, turn on red and the rest of TLM are not affected by this choice." },
+                { OtherModsId("Lights.IfBoth"), "If you run both, no tool is switched off. Set up each junction in only one of the two mods, or its lights can go wrong." },
+                { OtherModsId("Lights.NoTlm"), "TLM cannot take over from {MOD}: junctions set up in it would be left with lights that never change. If you want only TLM's lights, remove {MOD}, or switch its traffic lights off in its own options if it has that, and restart the game." },
+                { OtherModsId("Lights.Button.Keep"), "{MOD} runs them (TLM's light tools off)" },
+                { OtherModsId("Lights.Button.Both"), "Run both" },
+
+                // The notice after a road change that made TLM drop settings. {LIST}: the
+                // texts below it, one per kind; {COUNT}: how many of that kind.
+                { DroppedId("Title"), "Road changed" },
+                { DroppedId("Text"), "TLM settings removed: {LIST}" },
+                { DroppedId("LaneConnector.One"), "{COUNT} lane connector" },
+                { DroppedId("LaneConnector.More"), "{COUNT} lane connectors" },
+                { DroppedId("LaneArrow.One"), "lane arrows of {COUNT} lane" },
+                { DroppedId("LaneArrow.More"), "lane arrows of {COUNT} lanes" },
+                { DroppedId("PrioritySign.One"), "{COUNT} priority sign" },
+                { DroppedId("PrioritySign.More"), "{COUNT} priority signs" },
+                { DroppedId("JunctionRule.One"), "junction restrictions of {COUNT} road" },
+                { DroppedId("JunctionRule.More"), "junction restrictions of {COUNT} roads" },
+                { DroppedId("TrafficLightProgram.One"), "{COUNT} traffic light program" },
+                { DroppedId("TrafficLightProgram.More"), "{COUNT} traffic light programs" },
+                { DroppedId("TrafficLightRoad.One"), "{COUNT} road in a traffic light program" },
+                { DroppedId("TrafficLightRoad.More"), "{COUNT} roads in traffic light programs" },
+                { DroppedId("LaneSpeedLimit.One"), "{COUNT} lane speed limit" },
+                { DroppedId("LaneSpeedLimit.More"), "{COUNT} lane speed limits" },
+                { DroppedId("VehicleRestriction.One"), "{COUNT} vehicle restriction" },
+                { DroppedId("VehicleRestriction.More"), "{COUNT} vehicle restrictions" },
+                { DroppedId("RoadLine.One"), "{COUNT} changed road line" },
+                { DroppedId("RoadLine.More"), "{COUNT} changed road lines" },
+                { DroppedId("RoadDrawing.One"), "{COUNT} line or fill drawn on the road" },
+                { DroppedId("RoadDrawing.More"), "{COUNT} lines or fills drawn on the road" },
 
                 { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.PersistentJunctionRestrictions)), "Junction restrictions" },
                 { _setting.GetOptionDescLocaleID(nameof(TLMSetting.PersistentJunctionRestrictions)),
@@ -164,6 +261,14 @@ namespace TrafficLanesMarkings.Localization
                 { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.ToggleAdjustRoadsToolBinding)), "Toggle adjust roads tool (hotkey)" },
                 { _setting.GetOptionDescLocaleID(nameof(TLMSetting.ToggleAdjustRoadsToolBinding)),
                     "Activates or deactivates the Adjust Roads tool: pick a route of roads, then apply or remove bundles of rules along it (priority route, high-priority road, roundabout) from its window. Default Ctrl+Shift+R. If the hotkey doesn't work (another mod intercepts it), use the button above or the tool box instead." },
+
+                { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.ActivateEditNetworkTool)), "Activate edit network tool" },
+                { _setting.GetOptionDescLocaleID(nameof(TLMSetting.ActivateEditNetworkTool)),
+                    "Toggles the Edit Network tool. Same as the keyboard shortcut below, but always works (a button cannot be intercepted by other mods)." },
+
+                { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.ToggleEditNetworkToolBinding)), "Toggle edit network tool (hotkey)" },
+                { _setting.GetOptionDescLocaleID(nameof(TLMSetting.ToggleEditNetworkToolBinding)),
+                    "Activates or deactivates the Edit Network tool: point at a road and click to add a node there, which splits the road in two. Default Ctrl+Shift+E. If the hotkey doesn't work (another mod intercepts it), use the button above or the tool box instead." },
 
                 { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.OverlayOpacity)), "Overlay opacity" },
                 { _setting.GetOptionDescLocaleID(nameof(TLMSetting.OverlayOpacity)),

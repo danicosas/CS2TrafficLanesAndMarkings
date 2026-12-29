@@ -125,23 +125,25 @@ Optional: "G87 Vanilla Asphalt Pavement" for the asphalt patch fill.
 
 For the full list, see [features](features.md).
 
-1. **Crosswalk styles**: zebra, ladder, chess board and more.
-2. **Highway driving**: less lane swapping, moving over for the exit early, highway lane rules.
-3. **Middle turn lanes**: a centre lane shared by both directions for turning.
-4. **Underground view** in every tool.
-5. **Lane Connectors for tracks**: tram, train and metro.
-6. **Traffic lights**: pedestrian lights that follow by themselves, bus and tram signals, level crossings, a light per turn.
+1. **Choice for other mods**: when another mod does the same job, pick which one runs, or ignore it.
+2. **Middle turn lanes**: a centre lane shared by both directions for turning.
+3. **Network editing**: add and remove nodes, intersect roads, parallel roads, curves and loops.
+4. **More network editing**: line up nodes, even out slopes, merge and split nodes, flip and unlock roads.
+5. **Junction shaping**: reshape junctions and road ends, sloped junctions.
+6. **Highway driving**: less lane swapping, moving over for the exit early, highway lane rules.
 7. **City tools**: despawn controls, reset stuck vehicles, export and import to any file or city, defaults for new cities.
-8. **Roundabout Builder**: drag a size on a junction and get a finished roundabout.
-9. **Routes and roundabouts**: exit lanes, half rings, citywide policies.
-10. **Marking editor, round two**: drag dots with the mouse, colour and width per line, text and symbols, props along a line, raised islands.
-11. **Network editing**: add and remove nodes, intersect roads, parallel roads, curves and loops.
-12. **More network editing**: line up nodes, even out slopes, merge and split nodes, flip and unlock roads.
-13. **Junction shaping**: reshape junctions and road ends, sloped junctions.
-14. **Driving behaviour**: heavy vehicles in the outer lanes, driving styles, "discouraged" roads, bicycle restrictions.
-15. **Road dressing**: streetlights, bridge pillars, guardrails and fences, hiding overhead wires.
-16. **Interface**: a first-run guide per tool, your own key bindings in tooltips and hints, interface scale, window transparency, an overlay switch for every tool.
-17. **Later**: parking and transit info views, rail signals, sign gantries.
+8. **Driving behaviour**: heavy vehicles in the outer lanes, driving styles, "discouraged" roads, bicycle restrictions.
+9. **Roundabout Builder**: drag a size on a junction and get a finished roundabout.
+10. **Routes and roundabouts**: exit lanes, half rings, citywide policies.
+11. **Underground view** in every tool.
+12. **Traffic lights**: pedestrian lights that follow by themselves, bus and tram signals, level crossings, a light per turn.
+13. **Lane Connectors for tracks**: tram, train and metro.
+14. **TLM's own line looks**, no extra packs needed.
+15. **Crosswalk styles**: zebra, ladder, chess board and more.
+16. **Marking editor, round two**: drag dots with the mouse, colour and width per line, text and symbols, props along a line, raised islands.
+17. **Road dressing**: streetlights, bridge pillars, guardrails and fences, hiding overhead wires.
+18. **Interface**: a first-run guide per tool, your own key bindings in tooltips and hints, interface scale, window transparency, an overlay switch for every tool.
+19. **Later**: parking and transit info views, rail signals, sign gantries.
 
 ## Credits
 

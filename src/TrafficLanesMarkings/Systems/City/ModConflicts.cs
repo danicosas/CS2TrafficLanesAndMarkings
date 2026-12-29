@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using Colossal.IO.AssetDatabase;
 using Colossal.Logging;
 using Colossal.Serialization.Entities;
 using Game;
@@ -15,18 +17,18 @@ namespace TrafficLanesMarkings.Systems.City
     ///
     /// By behaviour (reliable). Each game system TLM disables and replaces is claimed with
     /// <see cref="Claim{TVanilla,TCustom}"/> in Mod.cs. A system someone else has already
-    /// disabled is not claimed, and the caller leaves the job to that mod. After the first
-    /// city has loaded, <see cref="ModConflictSystem"/> looks again: a claimed system that
-    /// is running after all means another mod switched it back on, and TLM's copy stands
-    /// down so that the two never run together.
+    /// disabled is not claimed, and the caller leaves the job to that mod, unless the player
+    /// chose that TLM builds the lanes (<see cref="TLMSetting.OtherModLanes"/>). From then on
+    /// the watchdog (ModConflicts.Watchdog.cs) looks every frame whether TLM's copy is still
+    /// the one that does the job.
     ///
     /// By name (best effort): <see cref="kKnownMods"/>.
     ///
-    /// To put another replaced system under the behaviour check, replace it in Mod.cs with
-    /// one <c>ModConflicts.Claim&lt;Vanilla, Custom&gt;(world, tool keys...)</c> line; nothing
-    /// here changes.
+    /// The rule behind all of it: for each replaced system exactly one of the game's, TLM's and
+    /// another mod's runs. Two lane builders at once crash the game natively; with none, roads
+    /// get no lanes.
     /// </summary>
-    public static class ModConflicts
+    public static partial class ModConflicts
     {
         private static readonly ILog log = Mod.log;
 
@@ -35,10 +37,17 @@ namespace TrafficLanesMarkings.Systems.City
             /// <summary>A message; everything keeps running.</summary>
             SoftWarning,
             /// <summary>TLM leaves lane building to the game for this session, as with the
-            /// hidden UseVanillaLaneSystem setting.</summary>
+            /// hidden UseVanillaLaneSystem setting, unless the player chose that TLM builds the
+            /// lanes.</summary>
             StopLaneSystem,
             /// <summary>TLM registers nothing this session.</summary>
             StopAll,
+            /// <summary>Who runs the traffic lights is the player's choice
+            /// (ModConflicts.Lights.cs).</summary>
+            TrafficLights,
+            /// <summary>TLM does the mod's job and switches its systems off
+            /// (ModConflicts.TownRoadLane.cs).</summary>
+            TakeOver,
         }
 
         private struct KnownMod
@@ -47,57 +56,106 @@ namespace TrafficLanesMarkings.Systems.City
             public string title;
             public Reaction reaction;
             public string reason;
+            // For a mod whose own options can switch its traffic lights off: the systems that run
+            // them, by full type name.
+            public string[] lightSystems;
         }
 
         // Matched against ModManager.ModInfo.asset.name, the mod's assembly name. [V] = name
         // confirmed, [?] = believed, not confirmed against the mod itself.
         //   TownRoadLane [V]: the mod this one is forked from; replaces SecondaryLaneSystem.
+        //     TLM takes the job over from it, always.
         //   Traffic [V] (krzychu124): name confirmed from its project file (Traffic.csproj, no
         //     AssemblyName override). Replaces LaneSystem; the behaviour check also catches a
         //     LaneSystem that was disabled before TLM loaded.
         //   C2VM.TrafficLightsEnhancement [V]: name confirmed from its project file
-        //     (AssemblyName). Believed to replace the traffic light systems.
-        //     TLM replaces neither today; its turn on red writes signals after the game's
-        //     TrafficLightSystem, so it may not show next to another signal system.
+        //     (AssemblyName). Replaces TrafficLightInitializationSystem and TrafficLightSystem.
+        //     TLM replaces neither; its programs and turn on red write signals after them.
+        //   TrafficManager [V] (StarsSail): name confirmed from its project file (AssemblyName).
+        //     Replaces TrafficLightInitializationSystem and runs the lights of the junctions set
+        //     up in it; replaces no lane system.
         // Considered and not listed: Road Builder (no system both mods replace is known),
         // TrafficToolEssentials (assembly name not known).
         private static readonly KnownMod[] kKnownMods =
         {
             new KnownMod
             {
-                assembly = "TownRoadLane", title = "Town Road Lane", reaction = Reaction.StopAll,
-                reason = "Both mods replace the game's lane-marking system and cannot run together.",
+                assembly = kTownRoadLane, title = "Town Road Lane", reaction = Reaction.TakeOver,
+                reason = "Both mods replace the game's lane-marking system. TLM does the job.",
             },
             new KnownMod
             {
                 assembly = "Traffic", title = "Traffic", reaction = Reaction.StopLaneSystem,
-                reason = "Both mods build the game's traffic lanes and only one can, so Traffic, Lanes & Markings leaves that to Traffic.",
+                reason = "Both mods build the game's traffic lanes and only one can.",
             },
             new KnownMod
             {
-                assembly = "C2VM.TrafficLightsEnhancement", title = "Traffic Lights Enhancement", reaction = Reaction.SoftWarning,
-                reason = "It runs its own traffic light system. Markings and the lane tools work next to it. For traffic lights use one of the two mods: manual and timed traffic lights here have not been tested with it, and turn on red may have no effect. To leave the lights to it, switch Timed Traffic Lights off in City settings, Features.",
+                assembly = "C2VM.TrafficLightsEnhancement", title = "Traffic Lights Enhancement", reaction = Reaction.TrafficLights,
+                reason = "It runs its own traffic light system.",
+            },
+            new KnownMod
+            {
+                assembly = "TrafficManager", title = "Traffic Manager", reaction = Reaction.TrafficLights,
+                reason = "It runs its own traffic light system.",
+                lightSystems = new[]
+                {
+                    "TrafficManager.Systems.Net.PatchedTrafficLightInitializationSystem",
+                    "TrafficManager.Systems.Simulation.TrafficLightMemberSystem",
+                    "TrafficManager.Systems.Simulation.TrafficLightGroupSystem",
+                },
             },
         };
 
-        private sealed class Replacement
+        /// <summary>What a replaced system does, for the messages. Lanes and Routes are covered
+        /// by the player's choice; Markings is not.</summary>
+        public enum Job
         {
-            public ComponentSystemBase vanilla;
-            public Type custom;
-            public string[] toolKeys;
+            Markings,
+            Lanes,
+            Routes,
         }
 
-        private static readonly List<Replacement> s_Claims = new List<Replacement>();
+        private sealed class Replacement
+        {
+            public Job job;
+            public ComponentSystemBase vanilla;
+            // Where the game runs its own system: a mod's replacement is registered there too.
+            public SystemUpdatePhase phase;
+            public Type custom;
+            public string[] toolKeys;
+            // False: left to another mod when TLM loaded; TLM's copy does not exist.
+            public bool claimed;
+            // For a job that was left: the mod it was left to, when that is known by then.
+            public string leftTo;
+            public bool leftReported;
+            // What TLM wants its copy to be. Written wherever TLM itself switches the copy, so a
+            // copy that is off while this is true was switched off by someone else.
+            public bool intended;
+            // TLM's copy and its OnUpdate, resolved by the watchdog.
+            public ComponentSystemBase copy;
+            public MethodInfo update;
+            public readonly List<Lookalike> lookalikes = new List<Lookalike>();
+        }
+
+        private static readonly List<Replacement> s_Jobs = new List<Replacement>();
         private static readonly HashSet<string> s_BlockedTools = new HashSet<string>();
         private static readonly List<string> s_SoftWarnings = new List<string>();
         private static bool s_Scanned;
+        private static string s_LaneModName;
         private static int s_SoftWarningsShown;
 
         /// <summary>A known mod asks for all of TLM to stay off; set by <see cref="Scan"/>.</summary>
         public static bool StopAll { get; private set; }
 
-        /// <summary>A known mod asks for lane building to be left to the game.</summary>
+        /// <summary>A known mod builds the lanes itself. TLM leaves the job to it, unless the
+        /// player chose otherwise (<see cref="TlmBuildsLanes"/>).</summary>
         public static bool StopLaneSystem { get; private set; }
+
+        /// <summary>The player's choice for when another mod builds the lanes too.</summary>
+        private static TLMSetting.OtherModLanesEnum Choice => Mod.Settings?.OtherModLanes ?? TLMSetting.OtherModLanesEnum.AskMe;
+
+        /// <summary>The player chose that TLM builds the lanes whatever other mods do.</summary>
+        public static bool TlmBuildsLanes => Choice == TLMSetting.OtherModLanesEnum.TLM;
 
         /// <summary>Why <see cref="StopAll"/> or <see cref="StopLaneSystem"/> is set.</summary>
         public static string StopReason { get; private set; } = "";
@@ -130,7 +188,14 @@ namespace TrafficLanesMarkings.Systems.City
                             break;
                         case Reaction.StopLaneSystem:
                             StopLaneSystem = true;
+                            s_LaneModName = DisplayName(info.asset);
                             if (!StopAll) StopReason = line;
+                            break;
+                        case Reaction.TakeOver:
+                            s_TownRoadLane = info.asset;
+                            break;
+                        case Reaction.TrafficLights:
+                            s_LightMods.Add(new KeyValuePair<KnownMod, ExecutableAsset>(known, info.asset));
                             break;
                         default:
                             s_SoftWarnings.Add(line);
@@ -146,25 +211,59 @@ namespace TrafficLanesMarkings.Systems.City
 
         /// <summary>Disables the game's <typeparamref name="TVanilla"/> so that TLM's
         /// <typeparamref name="TCustom"/> can run in its place, and puts the pair under the
-        /// check after the first city load. Returns false, and touches nothing, when the
-        /// system is already disabled: another mod has replaced it. <paramref name="toolKeys"/>
-        /// are the tools that need TLM's copy.</summary>
-        public static bool Claim<TVanilla, TCustom>(World world, params string[] toolKeys)
+        /// watchdog. Returns false, and touches nothing, when the system is already disabled:
+        /// another mod has replaced it. The player's choice "TLM builds them" claims a lane job
+        /// even then, and the markings job is claimed even then when Town Road Lane is installed;
+        /// the watchdog switches the other mod's system off once every mod has loaded. <paramref name="toolKeys"/> are the tools that need TLM's copy.</summary>
+        public static bool Claim<TVanilla, TCustom>(World world, Job job, SystemUpdatePhase phase, params string[] toolKeys)
             where TVanilla : ComponentSystemBase
             where TCustom : ComponentSystemBase
         {
             TVanilla vanilla = world.GetOrCreateSystemManaged<TVanilla>();
             if (!vanilla.Enabled)
             {
-                log.Warn($"mod check: {typeof(TVanilla).Name} was already disabled when TLM loaded; another mod has replaced it, {typeof(TCustom).Name} is not used");
-                s_SoftWarnings.Add($"The game's {typeof(TVanilla).Name} was already switched off by another mod, so the TLM tools that need it are off for this session.");
-                Block(toolKeys);
-                return false;
+                if (job == Job.Markings ? !TownRoadLaneInstalled : !TlmBuildsLanes)
+                {
+                    log.Warn($"mod check: {typeof(TVanilla).Name} was already disabled when TLM loaded; another mod has replaced it, {typeof(TCustom).Name} is not used");
+                    if (job == Job.Markings)
+                        s_SoftWarnings.Add($"The game's {typeof(TVanilla).Name} was already switched off by another mod, so the TLM tools that need it are off for this session.");
+                    else
+                        AddJob<TCustom>(vanilla, job, phase, toolKeys, false);
+                    Block(toolKeys);
+                    return false;
+                }
+                log.Warn($"mod check: {typeof(TVanilla).Name} was already disabled when TLM loaded; claimed anyway, {(job == Job.Markings ? "TLM takes priority over Town Road Lane" : "the player chose that TLM builds the lanes")}");
             }
             vanilla.Enabled = false;
-            s_Claims.Add(new Replacement { vanilla = vanilla, custom = typeof(TCustom), toolKeys = toolKeys });
+            AddJob<TCustom>(vanilla, job, phase, toolKeys, true);
             log.Info($"vanilla {typeof(TVanilla).Name} disabled, replaced by {typeof(TCustom).Name}");
             return true;
+        }
+
+        /// <summary>Leaves lane building to the known mod that <see cref="Scan"/> found. The
+        /// player is asked about it once every mod has loaded, if that is the choice.</summary>
+        public static void LeaveLanes<TVanilla, TCustom>(World world, SystemUpdatePhase phase)
+            where TVanilla : ComponentSystemBase
+            where TCustom : ComponentSystemBase
+        {
+            log.Warn($"another mod ({s_LaneModName}) replaces {typeof(TVanilla).Name}: left to it, TLM lane tools will not work this session. The player's choice: {Choice}");
+            AddJob<TCustom>(world.GetOrCreateSystemManaged<TVanilla>(), Job.Lanes, phase, Array.Empty<string>(), false).leftTo = s_LaneModName;
+        }
+
+        private static Replacement AddJob<TCustom>(ComponentSystemBase vanilla, Job job, SystemUpdatePhase phase, string[] toolKeys, bool claimed)
+        {
+            var replacement = new Replacement
+            {
+                job = job,
+                vanilla = vanilla,
+                phase = phase,
+                custom = typeof(TCustom),
+                toolKeys = toolKeys,
+                claimed = claimed,
+                intended = claimed,
+            };
+            s_Jobs.Add(replacement);
+            return replacement;
         }
 
         private static void Block(string[] toolKeys)
@@ -172,42 +271,29 @@ namespace TrafficLanesMarkings.Systems.City
             for (int i = 0; i < toolKeys.Length; i++) s_BlockedTools.Add(toolKeys[i]);
         }
 
-        /// <summary>The second look, once a city is running. A claimed system that is enabled
-        /// again was switched back on by another mod: TLM's copy is disabled and its tools
-        /// are taken away for the session. A system of another mod whose name ends like a
-        /// claimed one is only reported: a name is not proof.</summary>
-        internal static void CheckAfterLoad(World world)
+        private static void Unblock(string[] toolKeys)
         {
-            for (int i = 0; i < s_Claims.Count; i++)
-            {
-                Replacement claim = s_Claims[i];
-                string vanillaName = claim.vanilla.GetType().Name;
-                ComponentSystemBase custom = world.GetExistingSystemManaged(claim.custom);
-                if (claim.vanilla.Enabled && custom != null && custom.Enabled)
-                {
-                    custom.Enabled = false;
-                    Block(claim.toolKeys);
-                    log.Warn($"mod check: {vanillaName} is running again, another mod re-enabled it; {claim.custom.Name} disabled for this session");
-                    s_SoftWarnings.Add($"Another mod switched the game's {vanillaName} back on. Traffic, Lanes & Markings has stopped its own copy, and the tools that need it are off until the game is restarted.");
-                }
-            }
+            for (int i = 0; i < toolKeys.Length; i++) s_BlockedTools.Remove(toolKeys[i]);
+        }
 
-            foreach (ComponentSystemBase system in world.Systems)
+        /// <summary>Reports, once a city is running, the systems of other mods that look like a
+        /// replacement of a claimed one by their name only: a name is not proof, so nothing is
+        /// done about them.</summary>
+        internal static void ReportLookalikes()
+        {
+            for (int i = 0; i < s_Jobs.Count; i++)
             {
-                Type type = system.GetType();
-                if (type.Assembly == typeof(ModConflicts).Assembly || type.Assembly == typeof(GameSystemBase).Assembly) continue;
-                // The longest claimed name the type's name ends with: "...SecondaryLaneSystem"
-                // is about SecondaryLaneSystem, not LaneSystem.
-                string match = null;
-                for (int i = 0; i < s_Claims.Count; i++)
+                Replacement job = s_Jobs[i];
+                if (!job.claimed) continue;
+                string vanillaName = job.vanilla.GetType().Name;
+                for (int j = 0; j < job.lookalikes.Count; j++)
                 {
-                    string vanillaName = s_Claims[i].vanilla.GetType().Name;
-                    if (type.Name.EndsWith(vanillaName, StringComparison.OrdinalIgnoreCase) && (match == null || vanillaName.Length > match.Length))
-                        match = vanillaName;
+                    Lookalike lookalike = job.lookalikes[j];
+                    if (lookalike.isBuilder) continue;
+                    Type type = lookalike.system.GetType();
+                    log.Warn($"mod check: system {type.FullName} from {type.Assembly.GetName().Name} looks like a replacement of {vanillaName} (registered in {job.phase}: {lookalike.inPhase})");
+                    s_SoftWarnings.Add($"The mod '{type.Assembly.GetName().Name}' seems to replace the game's {vanillaName} as well ({type.Name}). If roads or traffic misbehave, remove one of the two mods.");
                 }
-                if (match == null) continue;
-                log.Warn($"mod check: system {type.FullName} from {type.Assembly.GetName().Name} looks like a replacement of {match}");
-                s_SoftWarnings.Add($"The mod '{type.Assembly.GetName().Name}' seems to replace the game's {match} as well ({type.Name}). If roads or traffic misbehave, remove one of the two mods.");
             }
             ShowSoftWarnings();
         }
@@ -236,23 +322,39 @@ namespace TrafficLanesMarkings.Systems.City
         }
     }
 
-    /// <summary>Runs <see cref="ModConflicts.CheckAfterLoad"/> once, when the first city of
-    /// the session has finished loading: by then every mod has loaded and set up its
-    /// systems. Created in Mod.cs; it has no update of its own.</summary>
+    /// <summary>Has the watchdog look at the moments of a load that matter, so nothing is left
+    /// to its own timing there, and reports the lookalikes once, when the first city of the
+    /// session has finished loading. Created in Mod.cs; it has no update of its own.</summary>
     public partial class ModConflictSystem : GameSystemBase
     {
-        private bool _checked;
+        private bool _reported;
 
         protected override void OnUpdate()
         {
         }
 
+        // Before the game reads the city: LoadGameSystem is only switched on after this.
+        protected override void OnGamePreload(Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            ModConflicts.Watch(patches: true, atLoad: true);
+        }
+
+        // The city has been read, and Modification4, where its lanes are built, runs right after
+        // this in the same frame. Catches what another mod did in its own OnGamePreload.
+        protected override void OnGameLoaded(Context serializationContext)
+        {
+            base.OnGameLoaded(serializationContext);
+            ModConflicts.Watch(patches: true, atLoad: true);
+        }
+
         protected override void OnGameLoadingComplete(Purpose purpose, GameMode mode)
         {
             base.OnGameLoadingComplete(purpose, mode);
-            if (_checked || !mode.IsGame()) return;
-            _checked = true;
-            ModConflicts.CheckAfterLoad(World);
+            ModConflicts.Watch(patches: true, atLoad: true);
+            if (_reported || !mode.IsGame()) return;
+            _reported = true;
+            ModConflicts.ReportLookalikes();
         }
     }
 }

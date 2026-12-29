@@ -259,39 +259,62 @@ Everything TLM does today, in detail, and what is planned. The [README](README.m
 
 Roughly in the order it will be worked on. The aim is one mod for what took a handful of separate mods in the first game; each group names the mod its features are known from.
 
-1. **Crosswalk styles** (Intersection Marking Tool)
-   - Zebra, double zebra, ladder, parallel lines, solid, chess board.
-2. **Highway driving, part one** (Traffic Manager: President Edition)
+1. **Choice for other mods**
+   - When another mod does the same job as TLM, buttons to choose which of the two does it, or to ignore the message.
+   - How to change that choice later in the options.
+2. **Middle turn lanes**
+   - A centre lane shared by both directions for turning.
+3. **Network editing: nodes and connections** (Network Multitool)
+   - Add a node, remove a node, intersect two roads that cross.
+   - Parallel roads.
+   - Curves, loops and connections between roads.
+   - A notice when rules are dropped because a road changed.
+4. **Network editing: arranging** (Network Multitool)
+   - Even out the slope across nodes; arrange nodes in a line or in a circle.
+   - Join two nodes into one; split a node.
+   - Flip a road's direction, including asymmetric roads.
+   - Unlock roads, including those that belong to buildings.
+5. **Junction shaping** (Node Controller)
+   - Change a node's type and shape.
+   - Per road end: offset, shift, rotation, twist, slope and stretch.
+   - Sloped junctions; aligning roads with each other.
+6. **Highway driving, part one** (Traffic Manager: President Edition)
    - Less lane swapping on highways.
    - Vehicles move over for their exit a few junctions early.
    - Highway lane rules.
-3. **Middle turn lanes**
-   - A centre lane shared by both directions for turning.
-4. **Underground view in every tool** (Traffic Manager: President Edition)
-   - Tunnels and metro in every tool, as Speed Limits has today.
-5. **Lane Connectors for tracks** (Traffic Manager: President Edition)
-   - Tram, train and metro tracks.
-6. **Traffic lights** (Traffic Manager: President Edition)
-   - Pedestrian lights that follow the vehicle lights by themselves.
-   - Separate signals for bus and tram lanes.
-   - More ways for a step to end early, with a sensitivity setting.
-   - Merging junction groups, and protecting timed junctions from losing their lights by accident.
-   - Manual and timed lights on level crossings.
-   - A separate light per turn on the signal posts.
 7. **City tools** (Traffic Manager: President Edition)
    - Toggle Despawn, despawn by vehicle type, reset stuck vehicles.
-   - A notice when rules are dropped because a road changed.
    - Export and import to a file you choose, and into another city.
    - Defaults applied to every new city.
-8. **Roundabout Builder** (Roundabout Builder)
+8. **Driving behaviour, part two** (Traffic Manager: President Edition)
+   - Heavy vehicles prefer the outer lanes.
+   - Emergency vehicles on a call ignore lane connectors.
+   - Reckless drivers, individual driving styles, stronger effects of road condition.
+   - Vehicle Restrictions: a "discouraged" setting between allowed and banned, and restrictions for bicycles.
+9. **Roundabout Builder** (Roundabout Builder)
    - Click any junction and drag a radius from 12 m to 80 m.
    - One click builds a real multi-lane roundabout and joins the roads to it.
    - It comes finished: lane connectors that carry each lane round to its exit, yield signs on the entries, no crossings over the ring, and a painted brick or chevron centre apron.
-9. **Routes and roundabouts**
-   - Roundabouts: dedicated exit lanes, parking bans on the roads leading in, half-open rings, and roundabout rules where a high-priority route meets a ring.
-   - Adjust Roads: drag the ends of the route, pin it to a road, rename the street from the window.
-   - City-wide policies for high-priority roads and roundabouts.
-10. **Marking editor, round two** (Intersection Marking Tool)
+10. **Routes and roundabouts**
+    - Roundabouts: dedicated exit lanes, parking bans on the roads leading in, half-open rings, and roundabout rules where a high-priority route meets a ring.
+    - Adjust Roads: drag the ends of the route, pin it to a road, rename the street from the window.
+    - City-wide policies for high-priority roads and roundabouts.
+11. **Underground view in every tool** (Traffic Manager: President Edition)
+    - Tunnels and metro in every tool, as Speed Limits has today.
+12. **Traffic lights** (Traffic Manager: President Edition)
+    - Pedestrian lights that follow the vehicle lights by themselves.
+    - Separate signals for bus and tram lanes.
+    - More ways for a step to end early, with a sensitivity setting.
+    - Merging junction groups, and protecting timed junctions from losing their lights by accident.
+    - Manual and timed lights on level crossings.
+    - A separate light per turn on the signal posts.
+13. **Lane Connectors for tracks** (Traffic Manager: President Edition)
+    - Tram, train and metro tracks.
+14. **TLM's own line and fill looks**
+    - The looks that come from the G87 packs today get a version of TLM's own, so the packs are no longer required. Lines and fills in your city stay where they are.
+15. **Crosswalk styles** (Intersection Marking Tool)
+    - Zebra, double zebra, ladder, parallel lines, solid, chess board.
+16. **Marking editor, round two** (Intersection Marking Tool)
     - Drag anchor dots with the mouse; fills that survive Move It.
     - Painted arrows for merging lanes and added U-turns.
     - More line styles, and colour and width per line.
@@ -299,35 +322,17 @@ Roughly in the order it will be worked on. The aim is one mod for what took a ha
     - Props, trees or bollards placed along a line or a road.
     - Raised, kerbed islands.
     - Automatic marking options that apply without a restart.
-11. **Network editing: nodes and connections** (Network Multitool)
-    - Add a node, remove a node, intersect two roads that cross.
-    - Parallel roads.
-    - Curves, loops and connections between roads.
-12. **Network editing: arranging** (Network Multitool)
-    - Even out the slope across nodes; arrange nodes in a line or in a circle.
-    - Join two nodes into one; split a node.
-    - Flip a road's direction, including asymmetric roads.
-    - Unlock roads, including those that belong to buildings.
-13. **Junction shaping** (Node Controller)
-    - Change a node's type and shape.
-    - Per road end: offset, shift, rotation, twist, slope and stretch.
-    - Sloped junctions; aligning roads with each other.
-14. **Driving behaviour, part two** (Traffic Manager: President Edition)
-    - Heavy vehicles prefer the outer lanes.
-    - Emergency vehicles on a call ignore lane connectors.
-    - Reckless drivers, individual driving styles, stronger effects of road condition.
-    - Vehicle Restrictions: a "discouraged" setting between allowed and banned, and restrictions for bicycles.
-15. **Road dressing**, on any road or route, without a new road asset (Network Skins)
+17. **Road dressing**, on any road or route, without a new road asset (Network Skins)
     - Streetlight model, side (left, right, both, median, none) and exact spacing in metres.
     - Bridge pillars: swap the model, nudge or delete single pillars.
     - Guardrail, sound barrier or fence per side.
     - Hide overhead tram and train wires.
-16. **First-run help and interface** (Traffic Manager: President Edition)
+18. **First-run help and interface** (Traffic Manager: President Edition)
     - A short guide the first time you open each tool, with an off switch.
     - Tooltips and hints that show your own key bindings.
     - Interface scale; window transparency.
     - A persistent-overlay switch for every tool.
-17. **Later**
+19. **Later**
     - Info views for parking and transit access.
     - Signals at train and metro junctions.
     - Overhead sign gantries filled in from your road names and lanes.

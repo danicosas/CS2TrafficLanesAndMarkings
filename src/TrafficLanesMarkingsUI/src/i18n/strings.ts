@@ -473,6 +473,17 @@ const enUS = {
   "timedLights.remove.confirm": "Click again, or press Delete, to remove the program",
   "timedLights.remove.confirmLine": "Press Delete or click Remove again to remove this junction's program.",
 
+  // Edit Network (hints and messages in mods/toolbar.tsx)
+  "toolbar.tool.editNetwork.tooltip": "Edit network (Ctrl+Shift+E)",
+  "toolbar.tool.editNetwork.name":    "Edit network",
+  "hint.editNetwork.click":           "Click a road to add a node there: the road is split in two",
+  "hint.editNetwork.keeps":           "The road's settings and those of the junctions at its ends stay. Lines and fills drawn on the road across the new node are removed",
+  "message.editNetwork.tooClose":     "Too close to the end of the road. Pick a point further along; a very short road cannot be split.",
+  "message.editNetwork.notRoad":      "Only roads can be split.",
+  "message.editNetwork.owned":        "This road belongs to a building or another object and cannot be split.",
+  "message.editNetwork.unsupported":  "Tunnels, bridges made of fixed pieces and roads whose asset is missing cannot be split.",
+  "message.editNetwork.refused":      "The game does not allow a node here.",
+
   // Adjust Roads (mods/adjust-roads-panel.tsx, hints and messages in mods/toolbar.tsx)
   "toolbar.tool.adjustRoads.tooltip": "Adjust roads (Ctrl+Shift+R)",
   "toolbar.tool.adjustRoads.name":    "Adjust roads",

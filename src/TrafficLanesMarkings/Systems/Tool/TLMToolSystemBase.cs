@@ -216,7 +216,12 @@ namespace TrafficLanesMarkings.Systems.Tool
             UpdateRightClick();
 
             OnToolUpdate();
+            HandleInput();
+            return OnPreviewUpdate(inputDeps);
+        }
 
+        private void HandleInput()
+        {
             if (cancelAction.WasPressedThisFrame())
             {
                 if (!StepBack())
@@ -224,15 +229,23 @@ namespace TrafficLanesMarkings.Systems.Tool
                     log.Debug($"{GetType().Name}: cancel with nothing to step back from, closing");
                     CloseTool();
                 }
-                return inputDeps;
+                return;
             }
 
             if (secondaryApplyAction.WasPressedThisFrame() && OnSecondaryClick())
-                return inputDeps;
+                return;
 
             if (applyAction.WasPressedThisFrame())
                 OnClick();
+        }
 
+        /// <summary>Called last in every update; sets what the game does with the preview
+        /// entities of this frame (<see cref="ToolBaseSystem.applyMode"/>). A tool without a
+        /// preview only throws away, in its first frame, what the tool before it left. Tools
+        /// that build derive from <see cref="NetworkToolSystemBase"/>.</summary>
+        protected virtual JobHandle OnPreviewUpdate(JobHandle inputDeps)
+        {
+            applyMode = m_ForceUpdate ? ApplyMode.Clear : ApplyMode.None;
             return inputDeps;
         }
 

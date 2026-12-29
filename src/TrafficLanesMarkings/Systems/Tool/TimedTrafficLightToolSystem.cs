@@ -464,7 +464,7 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         public override void CollectIcons(OverlayLevel level, float3 cameraPosition, List<WorldIcon> icons)
         {
-            if (level == OverlayLevel.Persistent && (Mod.Settings == null || !Mod.Settings.PersistentTrafficLightPrograms || !CitySettingsSystem.IsOn(Feature.TimedTrafficLights)))
+            if (level == OverlayLevel.Persistent && (Mod.Settings == null || !Mod.Settings.PersistentTrafficLightPrograms || !CityFeatures.IsToolAvailable(kToolKey)))
                 return;
             if (level == OverlayLevel.Active)
             {
