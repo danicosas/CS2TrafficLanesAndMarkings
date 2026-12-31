@@ -125,6 +125,86 @@ namespace TrafficLanesMarkings.Utilities
             return value == 0 ? 1u : value;
         }
 
+        // Lanes whose places differ by less than this are in the same place, in metres. Lanes
+        // are at least a metre wide.
+        private const float kMirrorTolerance = 0.1f;
+
+        /// <summary>
+        /// Maps the lanes of <paramref name="from"/> to those of <paramref name="to"/>, a road
+        /// that lies there now and runs the other way: the partner of a lane is as far from the
+        /// middle on the other side, of the same kind, and driven the other way as seen along the
+        /// road, so it is the same lane on the ground. Covers every lane a TLM setting can name:
+        /// road and track lanes, and the lane a group is planned on (the game puts it last and at
+        /// the group's average, so it is found through the lanes of its group).
+        ///
+        /// False, with an empty map, unless every lane has exactly one partner. The game calls a
+        /// road type symmetric when it has as many lanes one way as the other
+        /// (NetCompositionHelpers.AddCompositionLanes), which does not promise that its two
+        /// halves mirror each other.
+        /// </summary>
+        public static bool TryMirrorLanes(EntityManager em, Entity from, Entity to, Dictionary<int, int> map)
+        {
+            map.Clear();
+            if (Signature(em, from) == 0 || Signature(em, to) == 0) return false;
+            var fromLanes = em.GetBuffer<NetCompositionLane>(em.GetComponentData<Composition>(from).m_Edge, isReadOnly: true);
+            var toLanes = em.GetBuffer<NetCompositionLane>(em.GetComponentData<Composition>(to).m_Edge, isReadOnly: true);
+
+            int wanted = 0;
+            for (int i = 0; i < toLanes.Length; i++)
+                if (CanBeNamed(toLanes[i])) wanted++;
+
+            var groups = new Dictionary<int, int>();
+            for (int i = 0; i < fromLanes.Length; i++)
+            {
+                var lane = fromLanes[i];
+                if (!CanBeNamed(lane) || (lane.m_Flags & LaneFlags.Master) != 0) continue;
+                int partner = -1;
+                float nearest = kMirrorTolerance;
+                for (int j = 0; j < toLanes.Length; j++)
+                {
+                    if (!CanBeNamed(toLanes[j]) || !IsMirrored(lane.m_Flags, toLanes[j].m_Flags)) continue;
+                    float distance = math.abs(toLanes[j].m_Position.x + lane.m_Position.x);
+                    if (distance >= nearest) continue;
+                    nearest = distance;
+                    partner = j;
+                }
+                if (partner < 0 || map.ContainsValue(toLanes[partner].m_Index)) return NoMap(map);
+                int group = toLanes[partner].m_Group;
+                if (groups.TryGetValue(lane.m_Group, out int known) ? known != group : groups.ContainsValue(group)) return NoMap(map);
+                groups[lane.m_Group] = group;
+                map[lane.m_Index] = toLanes[partner].m_Index;
+            }
+            for (int i = 0; i < fromLanes.Length; i++)
+            {
+                var lane = fromLanes[i];
+                if (!CanBeNamed(lane) || (lane.m_Flags & LaneFlags.Master) == 0) continue;
+                if (!groups.TryGetValue(lane.m_Group, out int group)) return NoMap(map);
+                for (int j = 0; j < toLanes.Length; j++)
+                {
+                    if ((toLanes[j].m_Flags & LaneFlags.Master) != 0 && toLanes[j].m_Group == group) map[lane.m_Index] = toLanes[j].m_Index;
+                }
+                if (!map.ContainsKey(lane.m_Index)) return NoMap(map);
+            }
+            return map.Count == wanted || NoMap(map);
+        }
+
+        private static bool NoMap(Dictionary<int, int> map)
+        {
+            map.Clear();
+            return false;
+        }
+
+        private static bool CanBeNamed(NetCompositionLane lane)
+            => (lane.m_Flags & (LaneFlags.Road | LaneFlags.Track)) != 0 && (lane.m_Flags & (LaneFlags.Secondary | LaneFlags.Utility)) == 0;
+
+        // A lane driven both ways is the same seen from either end; whether it carries Invert
+        // only says on which side of the road its section lies.
+        private static bool IsMirrored(LaneFlags a, LaneFlags b)
+        {
+            LaneFlags different = (a ^ b) & kSignatureFlags;
+            return (a & LaneFlags.Twoway) != 0 ? (different & ~LaneFlags.Invert) == 0 : different == LaneFlags.Invert;
+        }
+
         /// <summary>Lists where every car lane of every road meets the junction. Bicycle-only
         /// and tram-only lanes are left out; they keep the game's connections. Returns false
         /// when the node is not one the tool works on.</summary>
@@ -139,7 +219,8 @@ namespace TrafficLanesMarkings.Utilities
                 Entity edge = edges[i].m_Edge;
                 if (!em.HasComponent<Edge>(edge) || !em.HasComponent<Road>(edge) || !em.HasBuffer<SubLane>(edge)) continue;
                 var edgeEnds = em.GetComponentData<Edge>(edge);
-                // A loop road starts and ends at the same node: both ends count.
+                // Each end is looked at by itself. The game makes no road with both ends at one
+                // node (GenerateEdgesSystem.GenerateEdge).
                 if (edgeEnds.m_Start == node) AddEdgeLaneEnds(em, edge, false, ends);
                 if (edgeEnds.m_End == node) AddEdgeLaneEnds(em, edge, true, ends);
             }
@@ -593,7 +674,9 @@ namespace TrafficLanesMarkings.Utilities
             return removed;
         }
 
-        private static bool EdgeMeetsNode(EntityManager em, Entity node, Entity edge)
+        /// <summary>Whether the road exists, is not being deleted and starts or ends at the
+        /// junction.</summary>
+        public static bool EdgeMeetsNode(EntityManager em, Entity node, Entity edge)
         {
             if (edge == Entity.Null || !em.Exists(edge) || em.HasComponent<Deleted>(edge) || !em.HasComponent<Edge>(edge)) return false;
             var ends = em.GetComponentData<Edge>(edge);

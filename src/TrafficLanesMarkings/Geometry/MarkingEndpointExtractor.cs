@@ -361,6 +361,19 @@ namespace TrafficLanesMarkings.Geometry
             }
         }
 
+        /// <summary>Whether the lane layout of a junction's road has a dot of this number.
+        /// <paramref name="endpoints"/> are the junction's dots (<see cref="Extract(EntityManager, Entity)"/>).
+        /// The setback row has the numbers of the main row; it is only left out while the road is
+        /// too short for it, which is no change of its lanes, so its dots are looked up in the
+        /// main row.</summary>
+        public static bool HasDot(IReadOnlyList<MarkingEndpoint> endpoints, Entity edge, int gapIndex)
+        {
+            if (gapIndex >= kSetbackGapBase) gapIndex -= kSetbackGapBase;
+            for (int i = 0; i < endpoints.Count; i++)
+                if (endpoints[i].edge == edge && endpoints[i].gapIndex == gapIndex) return true;
+            return false;
+        }
+
         /// <summary>The dot's offset on <paramref name="node"/>, 0 when it has none.</summary>
         public static float GetOffset(EntityManager em, Entity node, Entity edge, int gapIndex)
         {

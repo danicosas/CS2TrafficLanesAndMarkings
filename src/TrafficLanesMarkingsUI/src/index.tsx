@@ -6,6 +6,7 @@ import { TLMPanel } from "mods/tlm-panel";
 import { Toolbar } from "mods/toolbar";
 import { TrafficLightsPanel } from "mods/traffic-lights-panel";
 import { AdjustRoadsPanel } from "mods/adjust-roads-panel";
+import { EditNetworkPanel } from "mods/edit-network-panel";
 import { startWorldIcons } from "hooks/worldIcons";
 
 const register: ModRegistrar = (moduleRegistry) => {
@@ -18,6 +19,8 @@ const register: ModRegistrar = (moduleRegistry) => {
   moduleRegistry.append("GameTopLeft", TrafficLightsPanel);
   // The Adjust Roads panel shows itself while that tool is active, the same way.
   moduleRegistry.append("GameTopLeft", AdjustRoadsPanel);
+  // The Edit Network window shows itself while that tool is active, the same way.
+  moduleRegistry.append("GameTopLeft", EditNetworkPanel);
   // Icons the tools pin to places in the city; drawn outside React (see hooks/worldIcons.ts).
   // Started last and guarded, so a failure here cannot take the UI down with it.
   try {

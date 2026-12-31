@@ -25,7 +25,8 @@ namespace TrafficLanesMarkings.Components
         public int style;
 
         // Bezier control-point offset as a fraction of the chord (see MarkingCurveBuilder):
-        // 0 = straight, 0.4 = default arc, 0.55 ≈ quarter circle.
+        // 0 = straight, 0.4 = default arc, 0.55 ≈ quarter circle. Negative: bows as on a road
+        // that runs the other way.
         public float curvature;
 
         private const int kVersion = 4;

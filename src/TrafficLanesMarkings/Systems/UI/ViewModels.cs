@@ -67,6 +67,14 @@ namespace TrafficLanesMarkings.Systems.UI
         public bool underground;
     }
 
+    /// <summary>The Edit Network window: whether the tool is active and which mode it is in.
+    /// </summary>
+    public class EditNetworkVM
+    {
+        public bool active;
+        public bool removeMode;
+    }
+
     /// <summary>The Timed Traffic Lights window (TLMUISystem.TrafficLights.cs); mirrored by
     /// TimedLightsVM in hooks/useTrafficLights.ts. <c>state</c>: "none" (no program),
     /// "manual" or "timed". <c>phase</c> is TrafficLightPhase; <c>elapsed</c> the seconds

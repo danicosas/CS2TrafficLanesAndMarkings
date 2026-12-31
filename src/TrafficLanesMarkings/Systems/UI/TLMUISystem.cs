@@ -95,6 +95,7 @@ namespace TrafficLanesMarkings.Systems.UI
             CreateCityBindings();
             CreateTrafficLightBindings();
             CreateAdjustRoadsBindings();
+            CreateEditNetworkBindings();
             CreateTrigger<int>("SetCurrentStyle", OnSetCurrentStyle);
             CreateTrigger<int>("SetCurrentAreaStyle", OnSetCurrentAreaStyle);
             CreateTrigger<int>("TogglePinLineStyle", OnTogglePinLineStyle);
@@ -123,6 +124,7 @@ namespace TrafficLanesMarkings.Systems.UI
             // per frame, and only on a real change.
             RebuildBindings();
             DroppedSettings.ShowNotice();
+            StreetNames.Apply(EntityManager, _nameSystem);
             base.OnUpdate();
         }
 
@@ -166,6 +168,7 @@ namespace TrafficLanesMarkings.Systems.UI
             RefreshCityWindow();
             RefreshTimedLights();
             RefreshAdjustRoads();
+            RefreshEditNetwork();
             RefreshWorldIcons();
         }
 
@@ -313,7 +316,7 @@ namespace TrafficLanesMarkings.Systems.UI
                         lineIndex = i,
                         style = line.style,
                         // Integer percent of [0, kMaxPullFactor]; 50% is the 0.4 default pull.
-                        curv = (int)math.round(math.saturate(line.curvature / MarkingCurveBuilder.kMaxPullFactor) * 100f),
+                        curv = (int)math.round(math.saturate(math.abs(line.curvature) / MarkingCurveBuilder.kMaxPullFactor) * 100f),
                         segments = segScratch.ToArray(),
                     };
                 }

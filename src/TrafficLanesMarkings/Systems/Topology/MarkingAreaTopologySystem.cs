@@ -142,6 +142,7 @@ namespace TrafficLanesMarkings.Systems.Topology
             DynamicBuffer<MarkingLine> lines = default;
             bool hasLines = EntityManager.HasBuffer<MarkingLine>(node);
             if (hasLines) lines = EntityManager.GetBuffer<MarkingLine>(node, isReadOnly: true);
+            ForgetMissingLines(node, areaVerts, hasLines ? lines.Length : 0);
 
             int newHash = HashAreaAndLines(areas, areaVerts, hasLines ? (DynamicBuffer<MarkingLine>?)lines : null);
             int oldHash = EntityManager.HasComponent<MarkingAreaTopologyState>(node)
@@ -419,6 +420,24 @@ namespace TrafficLanesMarkings.Systems.Topology
 
             log.Debug($"area-topology node#{node.Index}: {areaCount} area(s) → {newPieces.Count} piece(s)");
             return true;
+        }
+
+        /// <summary>Corners on a crossing of a line number that is not in use, from a save made
+        /// before <see cref="MarkingIntersectionExtractor.kNoCrossing"/>: they get that value, or
+        /// the next line drawn would take the number and the corner with it. Neither resolves.
+        /// Every owner of areas is worked out once after a load, before a line can be drawn.</summary>
+        private void ForgetMissingLines(Entity node, DynamicBuffer<MarkingAreaVertex> vertices, int lineCount)
+        {
+            for (int v = 0; v < vertices.Length; v++)
+            {
+                var vertex = vertices[v];
+                if (vertex.kind != AreaAnchorKind.LineIntersection || vertex.refIndex == MarkingIntersectionExtractor.kNoCrossing
+                    || MarkingIntersectionExtractor.TryUnpack(vertex.refIndex, lineCount, out _, out _, out _)) continue;
+                vertex.refIndex = MarkingIntersectionExtractor.kNoCrossing;
+                // Fetched for writing only here: that marks the buffer changed.
+                var writable = EntityManager.GetBuffer<MarkingAreaVertex>(node);
+                writable[v] = vertex;
+            }
         }
 
         /// <summary>Builds the outer ring of one area exactly as drawn. Each edge is either a

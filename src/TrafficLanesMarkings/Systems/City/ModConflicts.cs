@@ -56,9 +56,14 @@ namespace TrafficLanesMarkings.Systems.City
             public string title;
             public Reaction reaction;
             public string reason;
-            // For a mod whose own options can switch its traffic lights off: the systems that run
-            // them, by full type name.
+            // For a mod that runs the traffic lights, all by full type name. The systems that run
+            // them (its own options may have them switched off):
             public string[] lightSystems;
+            // Systems that only serve those, and go off with them when TLM takes over:
+            public string[] lightHelpers;
+            // Its light tools, and the component on the junctions set up in it:
+            public string[] lightTools;
+            public string lightMark;
         }
 
         // Matched against ModManager.ModInfo.asset.name, the mod's assembly name. [V] = name
@@ -74,6 +79,16 @@ namespace TrafficLanesMarkings.Systems.City
         //   TrafficManager [V] (StarsSail): name confirmed from its project file (AssemblyName).
         //     Replaces TrafficLightInitializationSystem and runs the lights of the junctions set
         //     up in it; replaces no lane system.
+        //   TrafficLightManager.Code [V] (StarsSail, the older mod): name confirmed from its
+        //     project file (AssemblyName). Replaces the same two systems as Traffic Lights
+        //     Enhancement, in the same way.
+        // Left running when TLM takes the lights over, because they do not touch the lights: the
+        // panels (the game switches them on again at each load), and what keeps the mod's saved
+        // data readable (TLEDataMigrationSystem; Traffic Light Manager's group validation).
+        // Traffic Manager's group validation does go off: it gives lanes a signal that the
+        // game's set-up then knows nothing of, and such a lane would stay red.
+        // The original Traffic Lights Enhancement (0.2.30) has the same assembly name but other
+        // type names and no tool of its own: TLM does not take over from it, both run.
         // Considered and not listed: Road Builder (no system both mods replace is known),
         // TrafficToolEssentials (assembly name not known).
         private static readonly KnownMod[] kKnownMods =
@@ -92,6 +107,20 @@ namespace TrafficLanesMarkings.Systems.City
             {
                 assembly = "C2VM.TrafficLightsEnhancement", title = "Traffic Lights Enhancement", reaction = Reaction.TrafficLights,
                 reason = "It runs its own traffic light system.",
+                lightSystems = new[]
+                {
+                    "C2VM.TrafficLightsEnhancement.Systems.TrafficLightSystems.Initialisation.PatchedTrafficLightInitializationSystem",
+                    "C2VM.TrafficLightsEnhancement.Systems.TrafficLightSystems.Simulation.PatchedTrafficLightSystem",
+                },
+                // Runs the clock of its junction groups.
+                lightHelpers = new[] { "C2VM.TrafficLightsEnhancement.Systems.TrafficGroupSystem" },
+                // The second sets which lanes are green in a phase; only newer versions have it.
+                lightTools = new[]
+                {
+                    "C2VM.TrafficLightsEnhancement.Systems.Tool.ToolSystem",
+                    "C2VM.TrafficLightsEnhancement.Systems.Tool.LaneEditToolSystem",
+                },
+                lightMark = "C2VM.TrafficLightsEnhancement.Components.CustomTrafficLights",
             },
             new KnownMod
             {
@@ -103,6 +132,29 @@ namespace TrafficLanesMarkings.Systems.City
                     "TrafficManager.Systems.Simulation.TrafficLightMemberSystem",
                     "TrafficManager.Systems.Simulation.TrafficLightGroupSystem",
                 },
+                // The second counts the cars that pass its lights, on the junction itself.
+                lightHelpers = new[]
+                {
+                    "TrafficManager.Systems.Validation.TrafficLightGroupValidationSystem",
+                    "TrafficManager.Systems.Simulation.CarTrackSystem",
+                },
+                lightTools = new[] { "TrafficManager.Systems.Tool.TrafficLightToolSystem" },
+                lightMark = "TrafficManager.Components.TrafficLightMember",
+            },
+            new KnownMod
+            {
+                assembly = "TrafficLightManager.Code", title = "Traffic Light Manager", reaction = Reaction.TrafficLights,
+                reason = "It runs its own traffic light system.",
+                lightSystems = new[]
+                {
+                    "TrafficLightManager.Code.Systems.Initialization.PatchedTrafficLightInitializationSystem",
+                    "TrafficLightManager.Code.Systems.Simulation.PatchedTrafficLightSystem",
+                    "TrafficLightManager.Code.Systems.Simulation.TrafficLightGroupSystem",
+                },
+                // Counts the cars that pass its lights, on the junction itself.
+                lightHelpers = new[] { "TrafficLightManager.Code.Systems.Simulation.CarTrackSystem" },
+                lightTools = new[] { "TrafficLightManager.Code.Systems.Tool.ToolSystem" },
+                lightMark = "TrafficLightManager.Code.Components.CustomTrafficLights",
             },
         };
 
@@ -345,6 +397,7 @@ namespace TrafficLanesMarkings.Systems.City
         protected override void OnGameLoaded(Context serializationContext)
         {
             base.OnGameLoaded(serializationContext);
+            ModConflicts.CityRead();
             ModConflicts.Watch(patches: true, atLoad: true);
         }
 

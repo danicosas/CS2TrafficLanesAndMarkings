@@ -121,6 +121,29 @@ namespace TrafficLanesMarkings.Systems.Tool
             }
         }
 
+        /// <summary>Call after line <paramref name="lineIndex"/> of the selection was deleted in
+        /// the panel. Corners of the fill being drawn follow the new line numbers; one on a
+        /// crossing with that line is taken back, since the fill has no outline yet to keep.</summary>
+        public void OnLineDeleted(int lineIndex)
+        {
+            for (int i = _areaPolygon.Count - 1; i >= 0; i--)
+            {
+                var pv = _areaPolygon[i];
+                if (pv.kind != AreaAnchorKind.LineIntersection) continue;
+                pv.refIndex = MarkingIntersectionExtractor.AfterLineRemoved(pv.refIndex, lineIndex);
+                _areaPolygon[i] = pv;
+            }
+            for (int i = _areaPolygon.Count - 1; i >= 0; i--)
+            {
+                if (_areaPolygon[i].kind != AreaAnchorKind.LineIntersection || _areaPolygon[i].refIndex != MarkingIntersectionExtractor.kNoCrossing) continue;
+                _areaPolygon.RemoveAt(i);
+                if (i == 0 || i >= _areaPolygon.Count) continue;
+                var previous = _areaPolygon[i - 1];
+                previous.edgeToNext = ClassifyEdge(ToCandidate(previous), ToCandidate(_areaPolygon[i]));
+                _areaPolygon[i - 1] = previous;
+            }
+        }
+
         /// <summary>Edge kind between two anchors. As in IMT, if both lie on the same MarkingLine
         /// (its endpoints, or a crossing that involves it), the edge follows that line's curve;
         /// otherwise it is a straight chord.</summary>

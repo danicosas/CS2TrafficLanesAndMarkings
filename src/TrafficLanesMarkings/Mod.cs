@@ -192,6 +192,11 @@ namespace TrafficLanesMarkings
                 updateSystem.UpdateAt<CustomLaneSystem>(SystemUpdatePhase.Modification4);
                 log.Info("CustomLaneSystem registered at Modification4");
             }
+            // Drawings at a junction whose road or dot is gone. Same phase as SegmentRuleSystem
+            // and registered after it in both cases above, so what that hands over is not
+            // dropped; before the marking pass of Modification4B, which leaves the game's
+            // markings out while a junction has drawn lines. Needs nothing of CustomLaneSystem.
+            updateSystem.UpdateAt<MarkingValidationSystem>(SystemUpdatePhase.Modification4);
 
             // There is deliberately no system that reapplies settings at runtime: refreshing the
             // clone prefabs (UpdatePrefab) in a live world leaves existing sublanes with stale

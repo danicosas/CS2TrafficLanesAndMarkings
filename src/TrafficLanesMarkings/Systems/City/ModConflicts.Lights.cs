@@ -13,11 +13,7 @@ namespace TrafficLanesMarkings.Systems.City
     /// (<see cref="TLMSetting.OtherModLights"/>). Unlike with the lanes, both can run: TLM
     /// replaces no traffic light system, its programs write the signals after whoever else did.
     /// So nothing has to be settled while the mods load. It is done once, when all of them have.
-    ///
-    /// TLM does not take the lights over from the known mods. Both rewrite the private query of the
-    /// game's TrafficLightSystem so that it skips every junction set up in the mod (Traffic Lights
-    /// Enhancement: Mod.cs:70-73, Traffic Manager: Mod.cs:73-96). With the mod's systems off,
-    /// nothing would run the lights there, even with the game's own switched back on.
+    /// "TLM runs them" is carried out in ModConflicts.LightsTakeover.cs.
     /// </summary>
     public static partial class ModConflicts
     {
@@ -33,14 +29,13 @@ namespace TrafficLanesMarkings.Systems.City
             s_LightsSettled = true;
             try
             {
-                var names = new List<string>();
                 foreach (var mod in s_LightMods)
                 {
-                    if (RunsLights(mod.Key, mod.Value)) names.Add(DisplayName(mod.Value));
+                    if (RunsLights(mod.Key, mod.Value)) s_RunningLightMods.Add(mod);
                     else log.Info($"mod check: '{mod.Key.title}' is installed but its traffic lights are not running");
                 }
-                if (names.Count == 0) return;
-                string name = string.Join(" + ", names);
+                if (s_RunningLightMods.Count == 0) return;
+                string name = LightModNames();
                 log.Info($"mod check: {name} runs traffic lights. The player's choice: {LightsChoice}");
                 switch (LightsChoice)
                 {
@@ -49,8 +44,10 @@ namespace TrafficLanesMarkings.Systems.City
                         break;
                     case TLMSetting.OtherModLightsEnum.Both:
                         break;
+                    case TLMSetting.OtherModLightsEnum.TLM:
+                        s_TakeLights = true;
+                        break;
                     default:
-                        // "TLM runs them" cannot be done with these mods; the question says why.
                         AskLights(name);
                         break;
                 }
@@ -67,7 +64,6 @@ namespace TrafficLanesMarkings.Systems.City
         private static bool RunsLights(KnownMod known, ExecutableAsset asset)
         {
             if (!asset.isLoaded) return false;
-            if (known.lightSystems == null) return true;
             bool found = false;
             foreach (string typeName in known.lightSystems)
             {
@@ -94,24 +90,28 @@ namespace TrafficLanesMarkings.Systems.City
 
         private static void AskLights(string name)
         {
-            var text = new List<string> { "Lights.When", "Lights.Body", "Lights.IfMod", "Lights.IfBoth", "Lights.NoTlm", "Where" };
+            var text = new List<string> { "Lights.When", "Lights.Body", "Lights.IfMod", "Lights.IfTlm", "Lights.IfBoth", "Where" };
             s_Choices.Enqueue(new ChoiceDialog
             {
                 title = Lookup("Lights.Title"),
                 message = string.Join("\n\n", text.ConvertAll(key => Lookup(key).Replace("{MOD}", Escape(name)))),
                 keep = Lookup("Lights.Button.Keep").Replace("{MOD}", name),
-                other = Lookup("Lights.Button.Both"),
+                other = Lookup("Lights.Button.Tlm"),
+                third = Lookup("Lights.Button.Both"),
                 answer = button => OnLightsChoice(button, name),
             });
         }
 
-        // Both answers can be carried out at once: no lane or road has to be built again.
+        // Every answer can be carried out at once. Taking over waits for the watchdog's next look,
+        // at the start of a frame: a click comes in the middle of one.
         private static void OnLightsChoice(int button, string name)
         {
-            Mod.Settings.OtherModLights = button == kKeepButton ? TLMSetting.OtherModLightsEnum.OtherMod : TLMSetting.OtherModLightsEnum.Both;
+            Mod.Settings.OtherModLights = button == kKeepButton ? TLMSetting.OtherModLightsEnum.OtherMod
+                : button == kOtherButton ? TLMSetting.OtherModLightsEnum.TLM : TLMSetting.OtherModLightsEnum.Both;
             Mod.Settings.Apply();
             log.Info($"mod check: the player chose {Mod.Settings.OtherModLights} for the traffic lights");
             if (button == kKeepButton) StandDownLights(name);
+            if (button == kOtherButton) s_TakeLights = true;
         }
     }
 }

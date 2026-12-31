@@ -106,7 +106,7 @@ namespace TrafficLanesMarkings.Systems.UI
             OnSetLineStyle(lineIndex, template.style);
             lines = EntityManager.GetBuffer<MarkingLine>(node);
             var line = lines[lineIndex];
-            line.curvature = template.curvature;
+            line.curvature = MarkingCurveBuilder.WithAmount(line.curvature, template.curvature);
             lines[lineIndex] = line;
             log.Debug($"UI: line#{lineIndex} on node#{node.Index} from template '{template.name}' (curvature {template.curvature:0.###})");
         }

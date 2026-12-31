@@ -13,8 +13,9 @@ using TrafficLanesMarkings.Utilities;
 namespace TrafficLanesMarkings.Systems.Tool
 {
     /// <summary>
-    /// Edit Network: changes the roads themselves. Its first mode is Add node: hover a road to
-    /// see where the node would go and the game's preview of the split, click to add it.
+    /// Edit Network: changes the roads themselves. It opens in Add node: hover a road to see
+    /// where the node would go and the game's preview of the split, click to add it. The other
+    /// mode, Remove node, is in EditNetworkToolSystem.RemoveNode.cs.
     ///
     /// The split is a course of no length on the hovered road, the definition the game's own
     /// road tool writes for a single point (NetToolSystem.CreateSinglePoint, GetCoursePos).
@@ -44,7 +45,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         public override string toolID => nameof(TrafficLanesMarkings) + ".EditNetworkTool";
         public override string ToolKey => kToolKey;
         public override string ToggleActionName => TLMSetting.ToggleEditNetworkTool;
-        public override string HintKey => kHint;
+        public override string HintKey => RemoveMode ? kHintRemove : kHint;
 
         private EntityQuery _previewNodeQuery;
 
@@ -64,23 +65,29 @@ namespace TrafficLanesMarkings.Systems.Tool
         {
             base.OnCreate();
             _previewNodeQuery = GetEntityQuery(ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Node>(), ComponentType.Exclude<Deleted>());
+            _previewEdgeQuery = GetEntityQuery(ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Edge>(), ComponentType.Exclude<Deleted>());
         }
 
         protected override void OnToolActivated()
         {
+            RemoveMode = false;
             ClearHover();
             _previewEdge = Entity.Null;
+            _previewNode = Entity.Null;
+            _refusedNode = Entity.Null;
         }
 
         protected override void OnToolDeactivated()
         {
             ClearHover();
             _previewEdge = Entity.Null;
+            _previewNode = Entity.Null;
         }
 
         private void ClearHover()
         {
             _edge = Entity.Null;
+            _node = Entity.Null;
             _curvePosition = 0f;
             _refusal = null;
             _ringDiameter = 0f;
@@ -90,6 +97,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         {
             ClearHover();
             if (RightClicked) CloseTool();
+            else if (RemoveMode) UpdateNodeHover();
             else if (HitSomething) UpdateHover();
         }
 
@@ -150,6 +158,11 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         protected override void OnClick()
         {
+            if (RemoveMode)
+            {
+                RemoveNodeClicked();
+                return;
+            }
             if (_refusal != null)
             {
                 ShowMessage(_refusal);
@@ -189,12 +202,14 @@ namespace TrafficLanesMarkings.Systems.Tool
         protected override bool OnSecondaryClick() => false;
 
         protected override bool PreviewChanged()
-            => _edge != _previewEdge || (_edge != Entity.Null && _curvePosition != _previewCurvePosition);
+            => _edge != _previewEdge || (_edge != Entity.Null && _curvePosition != _previewCurvePosition) || _node != _previewNode;
 
         protected override void WriteDefinitions(EntityCommandBuffer commandBuffer)
         {
             _previewEdge = _edge;
             _previewCurvePosition = _curvePosition;
+            _previewNode = _node;
+            if (_node != Entity.Null) WriteJoin(commandBuffer);
             if (_edge == Entity.Null) return;
 
             Bezier4x3 road = EntityManager.GetComponentData<Curve>(_edge).m_Bezier;

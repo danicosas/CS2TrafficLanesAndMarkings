@@ -305,6 +305,11 @@ const HINTS: Record<string, StringKey[]> = {
     "hint.editNetwork.keeps",
     "hint.common.rightClickClose",
   ],
+  "editNetwork.remove": [
+    "hint.editNetwork.remove.click",
+    "hint.editNetwork.remove.keeps",
+    "hint.common.rightClickClose",
+  ],
   "laneConnectors.lane": [
     "hint.laneConnectors.target",
     "hint.laneConnectors.rule",
@@ -391,6 +396,16 @@ export const MESSAGES: Record<string, StringKey> = {
   "editNetwork.owned": "message.editNetwork.owned",
   "editNetwork.unsupported": "message.editNetwork.unsupported",
   "editNetwork.refused": "message.editNetwork.refused",
+  "editNetwork.remove.point": "message.editNetwork.remove.point",
+  "editNetwork.remove.count": "message.editNetwork.remove.count",
+  "editNetwork.remove.owned": "message.editNetwork.remove.owned",
+  "editNetwork.remove.unsupported": "message.editNetwork.remove.unsupported",
+  "editNetwork.remove.different": "message.editNetwork.remove.different",
+  "editNetwork.remove.opposite": "message.editNetwork.remove.opposite",
+  "editNetwork.remove.loop": "message.editNetwork.remove.loop",
+  "editNetwork.remove.tooLong": "message.editNetwork.remove.tooLong",
+  "editNetwork.remove.height": "message.editNetwork.remove.height",
+  "editNetwork.remove.refused": "message.editNetwork.remove.refused",
 };
 
 // Shown when no tool is active.

@@ -31,6 +31,14 @@ namespace TrafficLanesMarkings.Components
         // A MarkingStyle value.
         public int fillLineStyle;
 
+        /// <summary>The area's slice of a vertex buffer with <paramref name="length"/> entries,
+        /// <paramref name="end"/> not included.</summary>
+        public void GetVertexRange(int length, out int first, out int end)
+        {
+            first = System.Math.Max(0, firstVertex);
+            end = System.Math.Min(length, firstVertex + vertexCount);
+        }
+
         public const float kDefaultFillAngleDeg = 45f;
         public const float kDefaultFillSpacingM = 1.5f;
         public const float kMinFillSpacingM = 0.5f;

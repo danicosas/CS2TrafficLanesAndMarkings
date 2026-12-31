@@ -46,7 +46,7 @@ namespace TrafficLanesMarkings.Localization
 
                 { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.OtherModLights)), "When another mod runs the traffic lights" },
                 { _setting.GetOptionDescLocaleID(nameof(TLMSetting.OtherModLights)),
-                    "Decides who runs the traffic lights when another mod, such as Traffic Lights Enhancement or Traffic Manager, does it as well. Ask me: both run for now, and a message lets you choose. The other mod runs them: Manual and Timed Traffic Lights are off in Traffic, Lanes & Markings; what you set up with them stays saved, and Toggle Traffic Lights and turn on red keep working. TLM runs them: not possible with Traffic Lights Enhancement or Traffic Manager, so with those you are asked again. Run both: both mods run and you are not asked. Takes effect the next time you start the game. Without such a mod this option changes nothing." },
+                    "Decides who runs the traffic lights when another mod, such as Traffic Lights Enhancement, Traffic Manager or Traffic Light Manager, does it as well. Ask me: both run for now, and a message lets you choose. The other mod runs them: Manual and Timed Traffic Lights are off in Traffic, Lanes & Markings; what you set up with them stays saved, and Toggle Traffic Lights and turn on red keep working. TLM runs them: the other mod's traffic lights and its light tool are switched off. Junctions set up in it go back to the game's normal lights, and Manual and Timed Traffic Lights work on them; what you set up in the other mod stays saved in the city but does nothing. Run both: both mods run and you are not asked. Takes effect the next time you start the game. Without such a mod this option changes nothing." },
                 { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLightsEnum.AskMe), "Ask me" },
                 { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLightsEnum.OtherMod), "The other mod runs them (TLM's light tools off)" },
                 { _setting.GetEnumValueLocaleID(TLMSetting.OtherModLightsEnum.TLM), "TLM runs them" },
@@ -98,9 +98,12 @@ namespace TrafficLanesMarkings.Localization
                 { OtherModsId("Lights.Body"), "Another installed mod ({MOD}) runs its own traffic lights, and TLM has Manual and Timed Traffic Lights. Both can control the lights of the same junction. Until you choose, both run." },
                 { OtherModsId("Lights.IfMod"), "If {MOD} runs them, Manual and Timed Traffic Lights are off in TLM. The lights you set up with them stay saved but do nothing. Toggle Traffic Lights, turn on red and the rest of TLM are not affected by this choice." },
                 { OtherModsId("Lights.IfBoth"), "If you run both, no tool is switched off. Set up each junction in only one of the two mods, or its lights can go wrong." },
-                { OtherModsId("Lights.NoTlm"), "TLM cannot take over from {MOD}: junctions set up in it would be left with lights that never change. If you want only TLM's lights, remove {MOD}, or switch its traffic lights off in its own options if it has that, and restart the game." },
+                { OtherModsId("Lights.IfTlm"), "If TLM runs them, the traffic lights and the light tool of {MOD} are switched off. The junctions you set up in it go back to the game's normal lights: those set-ups stay saved in the city but do nothing. TLM's Manual and Timed Traffic Lights work on these junctions." },
                 { OtherModsId("Lights.Button.Keep"), "{MOD} runs them (TLM's light tools off)" },
+                { OtherModsId("Lights.Button.Tlm"), "Let TLM run them" },
                 { OtherModsId("Lights.Button.Both"), "Run both" },
+                { OtherModsId("Lights.Failed.Title"), "TLM COULD NOT TAKE OVER THE TRAFFIC LIGHTS" },
+                { OtherModsId("Lights.Failed.Body"), "You chose that TLM runs the traffic lights, but TLM does not know this version of {MOD} and could not take over from it. Nothing was switched off: both mods run. Set up each junction in only one of them, or its lights can go wrong. You can choose something else in Options > Traffic, Lanes & Markings > Other mods." },
 
                 // The notice after a road change that made TLM drop settings. {LIST}: the
                 // texts below it, one per kind; {COUNT}: how many of that kind.
@@ -124,8 +127,12 @@ namespace TrafficLanesMarkings.Localization
                 { DroppedId("VehicleRestriction.More"), "{COUNT} vehicle restrictions" },
                 { DroppedId("RoadLine.One"), "{COUNT} changed road line" },
                 { DroppedId("RoadLine.More"), "{COUNT} changed road lines" },
-                { DroppedId("RoadDrawing.One"), "{COUNT} line or fill drawn on the road" },
-                { DroppedId("RoadDrawing.More"), "{COUNT} lines or fills drawn on the road" },
+                { DroppedId("RoadDrawing.One"), "{COUNT} drawn line or fill" },
+                { DroppedId("RoadDrawing.More"), "{COUNT} drawn lines or fills" },
+                { DroppedId("SpeedLimit.One"), "{COUNT} speed limit" },
+                { DroppedId("SpeedLimit.More"), "{COUNT} speed limits" },
+                { DroppedId("ParkingBan.One"), "parking ban on {COUNT} side of a road" },
+                { DroppedId("ParkingBan.More"), "parking bans on {COUNT} sides of a road" },
 
                 { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.PersistentJunctionRestrictions)), "Junction restrictions" },
                 { _setting.GetOptionDescLocaleID(nameof(TLMSetting.PersistentJunctionRestrictions)),
@@ -268,7 +275,7 @@ namespace TrafficLanesMarkings.Localization
 
                 { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.ToggleEditNetworkToolBinding)), "Toggle edit network tool (hotkey)" },
                 { _setting.GetOptionDescLocaleID(nameof(TLMSetting.ToggleEditNetworkToolBinding)),
-                    "Activates or deactivates the Edit Network tool: point at a road and click to add a node there, which splits the road in two. Default Ctrl+Shift+E. If the hotkey doesn't work (another mod intercepts it), use the button above or the tool box instead." },
+                    "Activates or deactivates the Edit Network tool: point at a road and click to add a node there, which splits the road in two, or switch to Remove node to join two roads into one. Default Ctrl+Shift+E. If the hotkey doesn't work (another mod intercepts it), use the button above or the tool box instead." },
 
                 { _setting.GetOptionLabelLocaleID(nameof(TLMSetting.OverlayOpacity)), "Overlay opacity" },
                 { _setting.GetOptionDescLocaleID(nameof(TLMSetting.OverlayOpacity)),

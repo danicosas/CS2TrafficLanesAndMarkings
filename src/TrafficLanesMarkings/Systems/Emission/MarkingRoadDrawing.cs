@@ -12,10 +12,10 @@ namespace TrafficLanesMarkings.Systems.Emission
 {
     /// <summary>
     /// Moving what was drawn on one road (lines, their parts, fills, dot offsets) onto another:
-    /// the pieces of a road the game split, and the roads of a stretch for Shift+click. A dot of
-    /// one road is mapped to a dot of the other (<see cref="MapForPiece"/>,
-    /// <see cref="MapForStretch"/>); a line or fill with a dot that has no counterpart is left
-    /// out. Main thread.
+    /// the pieces of a road the game split, the road two were joined into, and the roads of a
+    /// stretch for Shift+click. A dot of one road is mapped to a dot of the other
+    /// (<see cref="MapForPiece"/>, <see cref="MapForStretch"/>); a line or fill with a dot that has
+    /// no counterpart is left out. Main thread.
     /// </summary>
     public static class MarkingRoadDrawing
     {
@@ -118,6 +118,33 @@ namespace TrafficLanesMarkings.Systems.Emission
                     if (toBase < 0) continue;
                     map[row * MarkingEndpointExtractor.kRowStride + s_FromGaps[g].gap] = toRow * MarkingEndpointExtractor.kRowStride + toBase;
                 }
+            }
+        }
+
+        /// <summary>The dots of road <paramref name="from"/> at a junction mapped onto those of
+        /// <paramref name="to"/>, which lies there now and runs the other way: the same boundary
+        /// counted from the other side, in each of the junction's rows (lanes, setback row,
+        /// parking edges; see <see cref="MarkingEndpoint"/>).</summary>
+        public static void MapForTurnedEnd(EntityManager em, Entity from, Entity to, Dictionary<int, int> map)
+        {
+            map.Clear();
+            if (!MarkingEndpointExtractor.TryGetRoadLayout(em, from, s_FromGaps, out _)
+                || !MarkingEndpointExtractor.TryGetRoadLayout(em, to, s_ToGaps, out _)) return;
+            for (int i = 0; i < s_FromGaps.Count; i++)
+            {
+                var (gap, f) = s_FromGaps[i];
+                bool parking = gap >= MarkingEndpointExtractor.kExtendedGapBase;
+                int best = -1;
+                float nearest = kFractionMatch;
+                for (int j = 0; j < s_ToGaps.Count; j++)
+                {
+                    if (s_ToGaps[j].gap >= MarkingEndpointExtractor.kExtendedGapBase != parking) continue;
+                    float distance = math.abs(s_ToGaps[j].f - (1f - f));
+                    if (distance < nearest) { nearest = distance; best = s_ToGaps[j].gap; }
+                }
+                if (best < 0) continue;
+                map[gap] = best;
+                if (!parking) map[MarkingEndpointExtractor.kSetbackGapBase + gap] = MarkingEndpointExtractor.kSetbackGapBase + best;
             }
         }
 
@@ -259,11 +286,13 @@ namespace TrafficLanesMarkings.Systems.Emission
         /// with every vertex there, and the dot offsets. A line across the cut is dropped, and so
         /// is a fill across it. Called from SegmentRuleSystem through
         /// <see cref="MarkingEdgeLines.CarryOver"/>. Returns how many lines and fills the piece
-        /// got.</summary>
-        public static int CarryOver(EntityManager em, Entity from, Entity piece, bool sameWay)
+        /// got. With <paramref name="join"/> the piece is the road two were joined into: it is
+        /// called for both, and the second adds to what the first brought. One of the two can run
+        /// the other way; a line across the road then bows to the same side as before.</summary>
+        public static int CarryOver(EntityManager em, Entity from, Entity piece, bool sameWay, bool join = false)
         {
             if (!em.HasBuffer<MarkingLine>(from) && !em.HasBuffer<MarkingArea>(from) && !em.HasBuffer<MarkingPointOffset>(from)) return 0;
-            if (em.HasBuffer<MarkingLine>(piece) || em.HasBuffer<MarkingArea>(piece)) return 0;
+            if (!join && (em.HasBuffer<MarkingLine>(piece) || em.HasBuffer<MarkingArea>(piece))) return 0;
             MapForPiece(em, from, piece, sameWay, s_Map);
             if (s_Map.Count == 0) return 0;
 
@@ -275,6 +304,7 @@ namespace TrafficLanesMarkings.Systems.Emission
                 for (int i = 0; i < count; i++)
                 {
                     var line = em.GetBuffer<MarkingLine>(from, isReadOnly: true)[i];
+                    if (join && !sameWay) line.curvature = -line.curvature;
                     int added = AddLine(em, from, line, piece, s_Map);
                     if (added < 0) { dropped++; continue; }
                     s_LineMap[i] = added;
@@ -308,7 +338,9 @@ namespace TrafficLanesMarkings.Systems.Emission
                 if (moved.Count > 0)
                 {
                     var target = em.HasBuffer<MarkingPointOffset>(piece) ? em.GetBuffer<MarkingPointOffset>(piece) : em.AddBuffer<MarkingPointOffset>(piece);
-                    for (int i = 0; i < moved.Count; i++) target.Add(moved[i]);
+                    // Dots at the joined ends can land on the same dot; the first offset stays.
+                    for (int i = 0; i < moved.Count; i++)
+                        if (!join || !HasOffset(target, moved[i].gapIndex)) target.Add(moved[i]);
                     Touch(em, piece);
                 }
             }
@@ -316,6 +348,13 @@ namespace TrafficLanesMarkings.Systems.Emission
             if (lines + areas > 0 || dropped + areasDropped > 0)
                 Mod.log.Debug($"road markings: edge {from.Index} → piece {piece.Index}: {lines} line(s) and {areas} fill(s) carried, {dropped} line(s) and {areasDropped} fill(s) not on this piece");
             return lines + areas;
+        }
+
+        private static bool HasOffset(DynamicBuffer<MarkingPointOffset> offsets, int gapIndex)
+        {
+            for (int i = 0; i < offsets.Length; i++)
+                if (offsets[i].gapIndex == gapIndex) return true;
+            return false;
         }
 
         /// <summary>How many lines and fills are drawn on the road.</summary>

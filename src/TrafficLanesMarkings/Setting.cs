@@ -587,6 +587,12 @@ namespace TrafficLanesMarkings
         [SettingsUIHidden]
         public string AdjustRoadsLayout { get; set; } = "";
 
+        // Position of the Edit Network window as "x,y" in UI pixels; empty until the player
+        // first drags it. Written by the SetEditNetworkLayout trigger in
+        // TLMUISystem.EditNetwork.cs.
+        [SettingsUIHidden]
+        public string EditNetworkLayout { get; set; } = "";
+
         // Whether the tool box shows the hints panel; toggled by the "?" button on the box
         // (SetHintsVisible trigger in TLMUISystem.Overlay.cs).
         [SettingsUIHidden]
@@ -645,6 +651,7 @@ namespace TrafficLanesMarkings
             SpeedPaletteLayout = "";
             TimedLightsLayout = "";
             AdjustRoadsLayout = "";
+            EditNetworkLayout = "";
             HintsVisible = true;
             ToolboxLocked = false;
             OverlayOpacity = 90;
@@ -731,7 +738,7 @@ namespace TrafficLanesMarkings
             AskMe,
             /// <summary>The other mod runs them; TLM's manual and timed lights are off.</summary>
             OtherMod,
-            /// <summary>TLM runs them. Not possible with the mods known today: asks, as AskMe.</summary>
+            /// <summary>TLM and the game run them; the other mod's light systems are switched off.</summary>
             TLM,
             /// <summary>Both run, and nothing is asked.</summary>
             Both,

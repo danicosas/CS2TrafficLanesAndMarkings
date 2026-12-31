@@ -160,7 +160,7 @@ These mods either inspired, or helped shape TLM:
 	<!--Link to the forum post where the mod can be discussed-->
 	<ForumLink Value="" />
 	<!--Version of the mod-->
-	<ModVersion Value="1.4.0" />
+	<ModVersion Value="1.5.0" />
 	<!--Recommended version of the base game to use the mod-->
 	<GameVersion Value="1.7.*" />
 	<!--Dependency for the mod, can be set multiple times.
@@ -177,12 +177,15 @@ These mods either inspired, or helped shape TLM:
 	<RequiredDLC Value="" />
 	<!--Change log for new version. Single line or multi line. Supports minimal markdown subset-->
 	<ChangeLog>
-# 1.4.0
+# 1.5.0
 
-- New tool: Edit network (Ctrl+Shift+E, last entry in the tool box). Its first job is Add node: hover a road, see the preview, click, and the road is split there. Works on ground roads, raised roads and most bridges. It will not split tunnels, bridges made of fixed pieces, or roads that belong to a building, and tells you why.
-- After a split, speed limits, parking bans, vehicle restrictions and road lines stay on both halves. Lane connectors, lane arrows, signs, traffic light programs and junction markings at the two ends of that road are reset.
-- TLM now notices when another mod switches off or changes its lane, route or marking system behind the scenes. It tells you what happened and which mod it most likely was, instead of just not working.
-- When another mod builds the lanes too (Traffic, for example), TLM asks who should do it: keep the other mod (TLM does markings only) or let TLM take over. Letting TLM take over needs a restart of the game. You can change the answer in Options, under Other mods.
+- Edit network has a second mode, Remove node: hover a node between two roads of the same type, see them previewed as one road, click. It costs nothing and works whichever way the two roads were drawn. It will not remove junctions, nodes between different road types, tunnels, roads that belong to a building, or one-way roads that point at each other, and tells you why.
+- Splitting and joining roads now keeps your work. Lane connectors, lane arrows, signs, junction restrictions, traffic light programs and junction markings at the ends of the road stay. Speed limits, parking bans, vehicle restrictions, road lines and what you drew on the road stay too; after a join, a rule stays if both roads had the same one. A street name you typed stays.
+- When a road change does remove settings, a "Road changed" notification lists what went.
+- Lines and fills at a junction that sat on a bulldozed road are now removed and listed, instead of staying saved and invisible. Cities saved earlier are cleaned up when they load.
+- Traffic light mods (Traffic Lights Enhancement, Traffic Manager, Traffic Light Manager): TLM asks who runs the lights. Keep the other mod, let TLM run them (no restart needed), or run both. You can change the answer in Options, under Other mods.
+- Town Road Lane, the outdated mod TLM grew out of: TLM now runs in full next to it and takes priority.
+- Fixed: deleting a line that a fill was anchored on could later attach that fill to another line.
 	</ChangeLog>
 	<!--External link, can be set multiple times. supported types are "discord", "github", "youtube", "twitch", "x", "paypal", "patreon", "buymeacoffee", "kofi", "crowdin", "gitlab", "gofundme"-->
 	<ExternalLink Type="github" Url="https://github.com/theelderemo/CS2TrafficLanesAndMarkings" />

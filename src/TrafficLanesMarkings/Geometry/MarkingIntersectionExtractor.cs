@@ -58,6 +58,30 @@ namespace TrafficLanesMarkings.Geometry
             hitIndex = packed & 0xFF;
         }
 
+        /// <summary>The reference of a corner whose crossing went with one of its lines: both line
+        /// numbers the same, which no pair has, so it never resolves.</summary>
+        public const int kNoCrossing = (0x7FF << 20) | (0x7FF << 8) | 0xFF;
+
+        /// <summary>The two lines of a reference. False for one that names no pair of the
+        /// owner's <paramref name="lineCount"/> lines: <see cref="kNoCrossing"/>, or a line number
+        /// that is no longer in use (saved before that value existed).</summary>
+        public static bool TryUnpack(int packed, int lineCount, out int lineA, out int lineB, out int hitIndex)
+        {
+            Unpack(packed, out lineA, out lineB, out hitIndex);
+            return lineA < lineB && lineB < lineCount;
+        }
+
+        /// <summary>The reference after line <paramref name="lineIndex"/> was removed and the lines
+        /// behind it moved up: the same crossing, or <see cref="kNoCrossing"/> when it was on that
+        /// line.</summary>
+        public static int AfterLineRemoved(int packed, int lineIndex)
+        {
+            if (packed == kNoCrossing) return packed;
+            Unpack(packed, out int lineA, out int lineB, out int hitIndex);
+            if (lineA == lineIndex || lineB == lineIndex) return kNoCrossing;
+            return Pack(lineA > lineIndex ? lineA - 1 : lineA, lineB > lineIndex ? lineB - 1 : lineB, hitIndex);
+        }
+
         /// <summary>All intersection anchors of the node's current line set, in deterministic
         /// order (pair-major, then by tA).</summary>
         public static List<MarkingIntersectionAnchor> ExtractAll(EntityManager em, Entity node)
@@ -107,8 +131,7 @@ namespace TrafficLanesMarkings.Geometry
                                             int packedRef, out MarkingIntersectionAnchor anchor)
         {
             anchor = default;
-            Unpack(packedRef, out int lineA, out int lineB, out int hitIndex);
-            if (lineA < 0 || lineB <= lineA || lineB >= lines.Count) return false;
+            if (!TryUnpack(packedRef, lines.Count, out int lineA, out int lineB, out int hitIndex)) return false;
             if (!MarkingCurveBuilder.TryBuild(endpoints, lines[lineA], out var bezA)) return false;
             if (!MarkingCurveBuilder.TryBuild(endpoints, lines[lineB], out var bezB)) return false;
             var pairHits = new List<MarkingIntersectionAnchor>(2);

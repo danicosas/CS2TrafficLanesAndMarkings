@@ -121,6 +121,7 @@ namespace TrafficLanesMarkings.Systems.City
                 CheckSwitches();
                 if (patches) CheckPatches();
                 SettleLights();
+                KeepLights();
                 ShowNextChoice();
             }
             catch (Exception e)

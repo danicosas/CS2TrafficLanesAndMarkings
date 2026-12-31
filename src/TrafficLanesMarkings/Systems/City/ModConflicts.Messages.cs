@@ -13,7 +13,7 @@ namespace TrafficLanesMarkings.Systems.City
     /// <summary>
     /// What the player is told about other mods. The question who builds the lanes is the game's
     /// own confirmation dialog with two buttons, and a click saves the option; so is the one who
-    /// runs the traffic lights (ModConflicts.Lights.cs). Everything that
+    /// runs the traffic lights, with three (ModConflicts.Lights.cs). Everything that
     /// needs no answer is the plain message of <see cref="Show"/>. Each is shown once per session
     /// for the same mod and tripwire. The texts are in LocaleEN.cs.
     /// </summary>
@@ -33,7 +33,9 @@ namespace TrafficLanesMarkings.Systems.City
             public string message;
             public string keep;
             public string other;
-            // Called with kKeepButton or kOtherButton, never for a dialog closed unanswered.
+            // Null: only two buttons.
+            public string third;
+            // Called with kKeepButton, kOtherButton or kThirdButton, never for a dialog closed unanswered.
             public Action<int> answer;
         }
 
@@ -42,6 +44,7 @@ namespace TrafficLanesMarkings.Systems.City
         // answer: nothing is saved then and the question comes back at the next start.
         private const int kKeepButton = 0;
         private const int kOtherButton = 2;
+        private const int kThirdButton = 3;
 
         private static readonly Queue<ChoiceDialog> s_Choices = new Queue<ChoiceDialog>();
         // A question is on screen. The game keeps one callback, so a second dialog on top of it
@@ -147,19 +150,21 @@ namespace TrafficLanesMarkings.Systems.City
             ChoiceDialog choice = s_Choices.Dequeue();
             log.Info($"mod check: asking the player ({choice.title})");
             s_Asking = true;
+            var others = new List<LocalizedString> { LocalizedString.Value(choice.other) };
+            if (choice.third != null) others.Add(LocalizedString.Value(choice.third));
             bindings.ShowConfirmationDialog(new ConfirmationDialog(
                 LocalizedString.Value(choice.title),
                 LocalizedString.Value(choice.message),
                 LocalizedString.Value(choice.keep),
                 null,
-                LocalizedString.Value(choice.other)), button => OnChoice(choice, button));
+                others.ToArray()), button => OnChoice(choice, button));
         }
 
         private static void OnChoice(ChoiceDialog choice, int button)
         {
             s_Asking = false;
             if (Mod.Settings == null) return;
-            if (button != kKeepButton && button != kOtherButton)
+            if (button != kKeepButton && button != kOtherButton && (button != kThirdButton || choice.third == null))
             {
                 log.Info("mod check: closed without a choice, the player is asked again at the next start");
                 return;

@@ -21,6 +21,8 @@ namespace TrafficLanesMarkings.Utilities
         VehicleRestriction,
         RoadLine,
         RoadDrawing,
+        SpeedLimit,
+        ParkingBan,
     }
 
     /// <summary>

@@ -13,20 +13,21 @@ namespace TrafficLanesMarkings.Systems.Signals
 {
     /// <summary>
     /// Keeps traffic light programs valid when their junction changes. Runs on junctions with
-    /// a program that the game is rebuilding (Updated) or removing (Deleted):
+    /// a program that change this frame (<see cref="ChangedJunctions"/>), and when one is removed:
     ///
     ///   - the junction lost its lights (Toggle Traffic Lights, the game's road tools, a
     ///     policy, "remove all") or became a level crossing: the program goes;
-    ///   - a road was removed (or joined to another, which replaces the edge): the lights
-    ///     stored for it go, with one log line; a program left with nothing green goes too.
-    ///     After a split they name the road's piece by now (JunctionCarryOver);
+    ///   - a road was removed: the lights stored for it go, with one log line; a program left
+    ///     with nothing green goes too. After a split they name the road's piece by now, and
+    ///     after a join the joined road, whichever way it runs (JunctionCarryOver);
     ///   - a road was added: it is red in every step until the player sets it, one log line;
     ///   - a group whose leader went is led by its first remaining member.
     ///
     /// Modification5: after NetComponentsSystem (Modification4) has added or removed the
     /// node's TrafficLights and the lanes are rebuilt, before the Cleanup that destroys
     /// what is Deleted. Main thread, and only on frames where such a junction changes.
-    /// Nothing here touches lanes.
+    /// Nothing here touches lanes, and nothing has to be rebuilt for it: TrafficLightProgramSystem
+    /// reads the stored lights anew each time it sets the signals.
     /// </summary>
     public partial class TrafficLightProgramValidationSystem : GameSystemBase
     {
@@ -34,6 +35,8 @@ namespace TrafficLanesMarkings.Systems.Signals
 
         private EntityQuery _changedQuery;
         private EntityQuery _allQuery;
+        private EntityQuery _changedRoads;
+        private readonly HashSet<Entity> _junctions = new HashSet<Entity>();
         private readonly List<SignalApproach> _approaches = new List<SignalApproach>();
         private readonly HashSet<Entity> _roads = new HashSet<Entity>();
         private readonly HashSet<Entity> _dropped = new HashSet<Entity>();
@@ -52,19 +55,18 @@ namespace TrafficLanesMarkings.Systems.Signals
                 All = new[] { ComponentType.ReadOnly<TrafficLightProgram>() },
                 None = new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() },
             });
-            RequireForUpdate(_changedQuery);
+            _changedRoads = GetEntityQuery(ChangedJunctions.Roads);
+            RequireAnyForUpdate(_changedQuery, _allQuery);
         }
 
         protected override void OnUpdate()
         {
-            using (var changed = _changedQuery.ToEntityArray(Allocator.Temp))
+            ChangedJunctions.Collect(EntityManager, _changedQuery, _changedRoads, _allQuery, _junctions);
+            if (_junctions.Count == 0) return;
+            foreach (Entity node in _junctions)
             {
-                for (int i = 0; i < changed.Length; i++)
-                {
-                    Entity node = changed[i];
-                    if (EntityManager.HasComponent<Deleted>(node)) continue;
-                    Validate(node);
-                }
+                if (EntityManager.HasComponent<Deleted>(node)) continue;
+                Validate(node);
             }
             RepairGroups();
         }

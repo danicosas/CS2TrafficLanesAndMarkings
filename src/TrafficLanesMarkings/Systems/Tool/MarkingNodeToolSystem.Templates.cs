@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Utilities;
 
@@ -146,7 +147,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         /// <summary>"Save as template" on a line's row: keeps the line's style and curvature
         /// under <paramref name="typed"/>.</summary>
         public void SaveLineTemplate(string typed, MarkingLine line)
-            => SaveTemplate(typed, new MarkingTemplate { style = line.style, curvature = line.curvature });
+            => SaveTemplate(typed, new MarkingTemplate { style = line.style, curvature = math.abs(line.curvature) });
 
         /// <summary>"Save as template" on a fill's row: keeps the fill's style and kind, and
         /// for stripes, grid and chevron its line style, angle and spacing.</summary>
