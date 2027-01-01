@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Manual/Timed Traffic Lights: the crossing beside it follows the vehicle lights. Blue rim, pedestrian and letter A. -->
+  <circle cx="24" cy="24" r="21.5" fill="#141a24" fill-opacity="0.92" stroke="#4aa3e9" stroke-width="3"/>
+  <circle cx="17" cy="13" r="2.8" fill="#f0fbff"/>
+  <path d="M16.5 18 L15 27 M15 27 L11 34 M15 27 L19 34 M16 20 L11.5 24 M16 20 L21 22.5" stroke="#f0fbff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M25.5 34 L31.5 17 L37.5 34 M27.8 28.5 H35.2" stroke="#4aa3e9" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

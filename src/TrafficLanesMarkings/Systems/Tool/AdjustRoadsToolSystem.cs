@@ -14,13 +14,15 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// <summary>
     /// Adjust Roads: pick a route of roads, then apply or remove bundles of rules along it
     /// from the panel (mods/adjust-roads-panel.tsx, TLMUISystem.AdjustRoads.cs). The bundles
-    /// are in BulkRuleUtils and call the other tools' utilities; this tool stores nothing.
+    /// are in BulkRuleUtils and call the other tools' utilities; all this tool stores is the
+    /// routes the player pins (AdjustRoadsToolSystem.Pinned.cs).
     ///
     /// Click a road: the stretch between the two nearest junctions becomes the route.
     /// Shift+click: the whole named street. With a route, a click on a road at one of its
     /// ends adds that road's stretch there; a click on the first or last stretch takes it
-    /// off again. AdjustRoadsOverlaySystem draws the route on the road; the rings mark its
-    /// junctions.
+    /// off again. Either end can also be dragged along the roads
+    /// (AdjustRoadsToolSystem.Ends.cs). AdjustRoadsOverlaySystem draws the route on the road; the
+    /// rings mark its junctions.
     /// </summary>
     public partial class AdjustRoadsToolSystem : TLMToolSystemBase
     {
@@ -41,7 +43,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         public override string toolID => nameof(TrafficLanesMarkings) + ".AdjustRoadsTool";
         public override string ToolKey => kToolKey;
         public override string ToggleActionName => TLMSetting.ToggleAdjustRoadsTool;
-        public override string HintKey => _route.IsEmpty ? kHint : kHintRoute;
+        public override string HintKey => _route.IsEmpty ? kHint : _dragging ? kHintDrag : kHintRoute;
 
         /// <summary>What a click on the road under the cursor would do.</summary>
         public enum HoverKind
@@ -102,7 +104,8 @@ namespace TrafficLanesMarkings.Systems.Tool
         public IReadOnlyList<Entity> HoverEdges => _hoverEdges;
         public BundleState GetState(Bundle bundle) => _states[(int)bundle];
         public int RingSpeedDisplay => _ringSpeedDisplay;
-        /// <summary>The route is a closed ring of one-way roads (RouteUtils.IsOneWayRing).</summary>
+        /// <summary>The route is a ring of one-way roads or a part of one
+        /// (RouteUtils.IsRingOrHalf).</summary>
         public bool IsRing { get; private set; }
         public bool RingSpeedMph => _ringSpeedMph;
         /// <summary>What the last button press did, or null.</summary>
@@ -116,6 +119,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             base.OnCreate();
             _cityConfigurationSystem = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
             _prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
+            _pinnedRoutes = World.GetOrCreateSystemManaged<PinnedRouteSystem>();
         }
 
         protected override void OnToolActivated()
@@ -129,6 +133,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         {
             ClearRoute();
             _pendingBundle = -1;
+            _pendingPinned = 0;
         }
 
         private void ClearRoute()
@@ -137,6 +142,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             _stretches.Clear();
             _junctions.Clear();
             ForgetHover();
+            ForgetEndDrag();
             for (int i = 0; i < _states.Length; i++) _states[i] = default;
             _ringSpeed = 0f;
             _ringSpeedDisplay = 0;
@@ -180,7 +186,13 @@ namespace TrafficLanesMarkings.Systems.Tool
                 _pendingBundle = -1;
             }
 
-            UpdateHover();
+            if (_pendingPinned != 0)
+            {
+                PickPinned(_pendingPinned);
+                _pendingPinned = 0;
+            }
+
+            if (!UpdateEndDrag()) UpdateHover();
 
             if (_refreshAfterFrames >= 0 && _refreshAfterFrames-- == 0) RefreshStates();
             else if (now >= _nextRefreshTime) RefreshStates();
@@ -205,17 +217,11 @@ namespace TrafficLanesMarkings.Systems.Tool
             Revision++;
         }
 
-        private BulkContext Context() => new BulkContext
-        {
-            leftHandTraffic = _cityConfigurationSystem.leftHandTraffic,
-            laneChangePolicy = CitySettingsSystem.IsSet(PolicyId.LaneChange),
-            ringSpeed = _ringSpeed,
-            available = IsAvailable,
-        };
+        private BulkContext Context() => BulkContext.ForCity(_cityConfigurationSystem.leftHandTraffic, _ringSpeed);
 
         /// <summary>A tool whose part of a bundle may be written: it runs this session and its
         /// feature is on for the city.</summary>
-        private static bool IsAvailable(string toolKey)
+        internal static bool IsAvailable(string toolKey)
         {
             var tools = Tools;
             for (int i = 0; i < tools.Count; i++)
@@ -329,6 +335,18 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         protected override void OnClick()
         {
+            if (_hoverEnd == RouteEnd.None)
+            {
+                Pick();
+                return;
+            }
+            // On a handle: a drag or a click, which the next updates tell apart.
+            _pressedEnd = _hoverEnd;
+            _pressedAt = InputManager.instance.mousePosition;
+        }
+
+        private void Pick()
+        {
             if ((_hoverKind == HoverKind.Select || _hoverKind == HoverKind.Add) && !RouteUtils.IsIntact(EntityManager, _hoverRoute))
             {
                 ForgetHover();
@@ -375,7 +393,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             _route.CopyFrom(route);
             if (!_route.closed && _stretches.Count > 0 && !_stretches[0].Contains(_route.edges[0])) RouteUtils.Reverse(_route);
             RouteUtils.CollectJunctions(EntityManager, _route, _junctions);
-            IsRing = RouteUtils.IsOneWayRing(EntityManager, _route);
+            IsRing = RouteUtils.IsRingOrHalf(EntityManager, _route, out _);
             ForgetHover();
             Revision++;
             RefreshStates();
@@ -383,6 +401,7 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         protected override bool StepBack()
         {
+            if (CancelEndDrag()) return true;
             if (_route.IsEmpty) return false;
             ClearRoute();
             return true;

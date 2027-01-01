@@ -1,52 +1,49 @@
-import { CSSProperties, MouseEvent as ReactMouseEvent, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useState } from "react";
 import {
   cmdSetCityFeature,
   cmdSetCityPolicy,
   cmdRunCityMaintenance,
   CityWindowVM,
-  CityFeatureVM,
   CityPolicyVM,
   CityResultVM,
+  LockReason,
   MaintenanceAction,
   MAINTENANCE_ACTIONS,
   POLICY_SWITCH,
   POLICY_CHOICE,
   useCityTypeDefaults,
+  useCityWindowLayout,
+  cmdSetCityWindowLayout,
 } from "../hooks/useToolbar";
+import { POLICY_GROUP_CITY_TOOLS } from "../hooks/useCityTools";
 import { useKeyedConfirm } from "../hooks/useConfirm";
-import { TooltipProvider, Tooltip } from "../components/Tooltip";
-import { Cross } from "../components/icons";
+import { clamp, useWindowPlace } from "../hooks/useWindowDrag";
+import { PathText } from "../components/PathText";
 import { useT, STRINGS, DEFAULT_LOCALE } from "../i18n";
 import type { StringKey } from "../i18n";
-import { CloseBtn } from "./panel.styles";
-import { Box, BoxHeader, BoxTitle } from "./toolbox.styles";
+import { CityFileWindow } from "./city-file-window";
+import { CityToolsTab } from "./city-tools-tab";
+import { NewCityDefaults } from "./new-city-defaults";
+import { Note, SectionTitle, TabBtn, TabRow } from "../components/controls";
+import { Window, WindowBody } from "../components/Window";
 import {
-  TabRow,
-  TabBtn,
-  WindowBody,
-  GroupTitle,
-  Note,
-  PathWrap,
-  Row,
-  RowText,
-  RowLabel,
-  RowDescription,
-  RowControl,
-  ValueBtn,
-  NumberValue,
   Action,
   ActionBtn,
+  CITY_BODY_HEIGHT,
+  CITY_BODY_WIDTH,
+  NumberValue,
   Result,
+  Row,
+  RowControl,
+  RowDescription,
+  RowLabel,
+  RowText,
+  ValueBtn,
 } from "./city-window.styles";
 
 // Where the window opens, in UI pixels: right of the tool box's default spot. A drag moves
-// it for the rest of the session.
+// it, and the place is saved in the mod settings (GetCityWindowLayout).
 const DEFAULT_POS = { x: 300, y: 140 };
-// How much of the window must stay on screen, so the title bar can always be grabbed again.
-const KEEP_ON_SCREEN = 40;
-
-const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 
 type Translate = (key: StringKey, params?: Record<string, string | number>) => string;
 
@@ -55,18 +52,30 @@ type Translate = (key: StringKey, params?: Record<string, string | number>) => s
 const isKey = (key: string): key is StringKey => key in STRINGS[DEFAULT_LOCALE];
 const dynamic = (t: Translate, key: string, fallback: string) => (isKey(key) ? t(key) : fallback);
 
-type Tab = "policies" | "features" | "maintenance";
+type Tab = "policies" | "features" | "cityTools" | "maintenance";
 const TABS: { id: Tab; label: StringKey }[] = [
   { id: "policies", label: "city.tab.policies" },
   { id: "features", label: "city.tab.features" },
+  { id: "cityTools", label: "city.tab.cityTools" },
   { id: "maintenance", label: "city.tab.maintenance" },
 ];
 
+// What a locked policy or feature shows in place of its description.
+const lockedText = (t: Translate, city: CityWindowVM, reason: LockReason) => {
+  if (reason === "lanes") return city.lanesBy ? t("city.locked.lanes.mod", { mod: city.lanesBy }) : t("city.locked.lanes.game");
+  if (reason === "routes") return city.routesBy ? t("city.locked.routes.mod", { mod: city.routesBy }) : t("city.locked.routes.game");
+  return t("city.features.locked");
+};
+
 const PolicyControl = ({ policy, t }: { policy: CityPolicyVM; t: Translate }) => {
+  const { locked } = policy;
+  const change = (value: number) => {
+    if (!locked) cmdSetCityPolicy(policy.key, value);
+  };
   if (policy.kind === POLICY_SWITCH) {
     const on = policy.value !== 0;
     return (
-      <ValueBtn $active={on} onClick={() => cmdSetCityPolicy(policy.key, on ? 0 : 1)}>
+      <ValueBtn $active={on && !locked} $disabled={locked} onClick={() => change(on ? 0 : 1)}>
         {t(on ? "city.on" : "city.off")}
       </ValueBtn>
     );
@@ -75,7 +84,7 @@ const PolicyControl = ({ policy, t }: { policy: CityPolicyVM; t: Translate }) =>
     return (
       <>
         {policy.choices.map((name, index) => (
-          <ValueBtn key={name} $active={policy.value === index} onClick={() => cmdSetCityPolicy(policy.key, index)}>
+          <ValueBtn key={name} $active={policy.value === index && !locked} $disabled={locked} onClick={() => change(index)}>
             {dynamic(t, `policy.${policy.key}.choice.${name}`, name)}
           </ValueBtn>
         ))}
@@ -83,14 +92,14 @@ const PolicyControl = ({ policy, t }: { policy: CityPolicyVM; t: Translate }) =>
     );
   }
   const step = Math.max(1, policy.step);
-  const set = (value: number) => cmdSetCityPolicy(policy.key, clamp(value, policy.min, policy.max));
+  const set = (value: number) => change(clamp(value, policy.min, policy.max));
   return (
     <>
-      <ValueBtn $disabled={policy.value <= policy.min} onClick={() => set(policy.value - step)}>
+      <ValueBtn $disabled={locked || policy.value <= policy.min} onClick={() => set(policy.value - step)}>
         -
       </ValueBtn>
       <NumberValue>{policy.value}</NumberValue>
-      <ValueBtn $disabled={policy.value >= policy.max} onClick={() => set(policy.value + step)}>
+      <ValueBtn $disabled={locked || policy.value >= policy.max} onClick={() => set(policy.value + step)}>
         +
       </ValueBtn>
     </>
@@ -98,7 +107,8 @@ const PolicyControl = ({ policy, t }: { policy: CityPolicyVM; t: Translate }) =>
 };
 
 // Every registered policy, under its group's heading, in the order C# lists them.
-const PoliciesTab = ({ policies, t }: { policies: CityPolicyVM[]; t: Translate }) => {
+const PoliciesTab = ({ city, t }: { city: CityWindowVM; t: Translate }) => {
+  const policies = city.policies.filter((policy) => policy.group !== POLICY_GROUP_CITY_TOOLS);
   if (policies.length === 0) return <Note>{t("city.policies.none")}</Note>;
   const groups: number[] = [];
   for (const policy of policies) {
@@ -109,14 +119,16 @@ const PoliciesTab = ({ policies, t }: { policies: CityPolicyVM[]; t: Translate }
       <Note>{t("city.policies.intro")}</Note>
       {groups.map((group) => (
         <div key={group}>
-          <GroupTitle>{dynamic(t, `policy.group.${group}`, String(group))}</GroupTitle>
+          <SectionTitle>{dynamic(t, `policy.group.${group}`, String(group))}</SectionTitle>
           {policies
             .filter((policy) => policy.group === group)
             .map((policy) => (
               <Row key={policy.key}>
                 <RowText>
                   <RowLabel>{dynamic(t, `policy.${policy.key}.label`, policy.key)}</RowLabel>
-                  <RowDescription>{dynamic(t, `policy.${policy.key}.description`, "")}</RowDescription>
+                  <RowDescription>
+                    {policy.locked ? lockedText(t, city, policy.reason) : dynamic(t, `policy.${policy.key}.description`, "")}
+                  </RowDescription>
                 </RowText>
                 <RowControl>
                   <PolicyControl policy={policy} t={t} />
@@ -129,15 +141,15 @@ const PoliciesTab = ({ policies, t }: { policies: CityPolicyVM[]; t: Translate }
   );
 };
 
-const FeaturesTab = ({ features, t }: { features: CityFeatureVM[]; t: Translate }) => (
+const FeaturesTab = ({ city, t }: { city: CityWindowVM; t: Translate }) => (
   <>
     <Note>{t("city.features.intro")}</Note>
-    {features.map((feature) => (
+    {city.features.map((feature) => (
       <Row key={feature.key}>
         <RowText>
           <RowLabel>{dynamic(t, `toolbar.tool.${feature.key}.name`, feature.key)}</RowLabel>
           <RowDescription>
-            {feature.locked ? t("city.features.locked") : dynamic(t, `city.feature.${feature.key}.note`, "")}
+            {feature.locked ? lockedText(t, city, feature.reason) : dynamic(t, `city.feature.${feature.key}.note`, "")}
           </RowDescription>
         </RowText>
         <RowControl>
@@ -154,15 +166,6 @@ const FeaturesTab = ({ features, t }: { features: CityFeatureVM[]; t: Translate 
       </Row>
     ))}
   </>
-);
-
-// A path, cut after each separator so that it can wrap (see PathWrap).
-const FilePath = ({ path }: { path: string }) => (
-  <PathWrap>
-    {(path.match(/[^\\/]*[\\/]?/g) ?? []).filter((part) => part.length > 0).map((part, index) => (
-      <span key={index}>{part}</span>
-    ))}
-  </PathWrap>
 );
 
 const ACTION_TEXT: Record<MaintenanceAction, { label: StringKey; description: StringKey; result: StringKey }> = {
@@ -235,7 +238,7 @@ const ResultLine = ({ result, t }: { result: CityResultVM; t: Translate }) => {
     return (
       <Result $ok={false}>
         {label}: {t(ERROR_TEXT[result.error] ?? "city.error.io", { detail: missing ? "" : result.detail })}
-        {missing && <FilePath path={result.detail} />}
+        {missing && <PathText path={result.detail} />}
       </Result>
     );
   }
@@ -244,13 +247,14 @@ const ResultLine = ({ result, t }: { result: CityResultVM; t: Translate }) => {
     <Result $ok>
       {label}. {t(ACTION_TEXT[result.action].result, { a: result.a, b: result.b })}
       {typesText && ` ${t(typesText, { a: defaults.types, b: defaults.skipped })}`}
+      {result.closedWays + result.openWays > 0 && ` ${t("city.result.islands", { a: result.closedWays, b: result.openWays })}`}
     </Result>
   );
 };
 
 // Each action needs two presses: the first arms the button, the second within a few seconds
 // runs it. Nothing can be started while another action is still working.
-const MaintenanceTab = ({ city, t }: { city: CityWindowVM; t: Translate }) => {
+const MaintenanceTab = ({ city, onOpenFiles, t }: { city: CityWindowVM; onOpenFiles: () => void; t: Translate }) => {
   const confirm = useKeyedConfirm<MaintenanceAction>();
   return (
     <>
@@ -273,9 +277,15 @@ const MaintenanceTab = ({ city, t }: { city: CityWindowVM; t: Translate }) => {
         );
       })}
       <Note>{t("city.file")}</Note>
-      <FilePath path={city.filePath} />
+      <PathText path={city.filePath} />
       <Note>{t("city.file.markings")}</Note>
-      <FilePath path={city.markingsFilePath ?? ""} />
+      <PathText path={city.markingsFilePath ?? ""} />
+      <SectionTitle>{t("cityFile.title")}</SectionTitle>
+      <Action>
+        <ActionBtn onClick={onOpenFiles}>{t("cityFile.show")}</ActionBtn>
+        <RowDescription>{t("cityFile.show.description")}</RowDescription>
+      </Action>
+      <NewCityDefaults busy={city.busy} t={t} />
     </>
   );
 };
@@ -286,68 +296,30 @@ const MaintenanceTab = ({ city, t }: { city: CityWindowVM; t: Translate }) => {
 export const CityWindow = ({ city, onClose }: { city: CityWindowVM; onClose: () => void }) => {
   const t = useT();
   const [tab, setTab] = useState<Tab>("policies");
-  const [pos, setPos] = useState(DEFAULT_POS);
-  const [drag, setDrag] = useState<{ startX: number; startY: number; x: number; y: number } | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const { ref, style, startDrag } = useWindowPlace(useCityWindowLayout(), DEFAULT_POS, cmdSetCityWindowLayout);
 
-  useEffect(() => {
-    if (!drag) return;
-    const onMove = (e: MouseEvent) => {
-      e.preventDefault();
-      setPos({
-        x: clamp(drag.x + e.clientX - drag.startX, 0, window.innerWidth - KEEP_ON_SCREEN),
-        y: clamp(drag.y + e.clientY - drag.startY, 0, window.innerHeight - KEEP_ON_SCREEN),
-      });
-    };
-    const onUp = (e: MouseEvent) => {
-      e.preventDefault();
-      setDrag(null);
-    };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
-    return () => {
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
-    };
-  }, [drag]);
-
-  const startDrag = (e: ReactMouseEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDrag({ startX: e.clientX, startY: e.clientY, x: pos.x, y: pos.y });
-  };
-
-  // min-width / min-height 0: the tool box's minimums do not apply to this window.
-  const style: CSSProperties = { left: pos.x, top: pos.y, minWidth: 0, minHeight: 0 };
-
-  return createPortal(
-    <TooltipProvider>
-      <Box style={style}>
-        <BoxHeader onMouseDown={startDrag}>
-          <BoxTitle>{t("city.title")}</BoxTitle>
-          <Tooltip content={t("city.close.tooltip")}>
-            {/* Its own mousedown must not start a drag of the window. */}
-            <CloseBtn
-              onMouseDown={(e: ReactMouseEvent<HTMLButtonElement>) => e.stopPropagation()}
-              onClick={onClose}
-            >
-              <Cross size={10} />
-            </CloseBtn>
-          </Tooltip>
-        </BoxHeader>
-        <TabRow>
-          {TABS.map((entry) => (
-            <TabBtn key={entry.id} $active={tab === entry.id} onClick={() => setTab(entry.id)}>
-              {t(entry.label)}
-            </TabBtn>
-          ))}
-        </TabRow>
-        <WindowBody>
-          {tab === "policies" && <PoliciesTab policies={city.policies} t={t} />}
-          {tab === "features" && <FeaturesTab features={city.features} t={t} />}
-          {tab === "maintenance" && <MaintenanceTab city={city} t={t} />}
-        </WindowBody>
-      </Box>
-    </TooltipProvider>,
-    document.body,
+  const box = (
+    <Window ref={ref} style={style} title={t("city.title")} onDrag={startDrag} onClose={onClose} closeTooltip={t("city.close.tooltip")}>
+      <TabRow>
+        {TABS.map((entry) => (
+          <TabBtn key={entry.id} $active={tab === entry.id} onClick={() => setTab(entry.id)}>
+            {t(entry.label)}
+          </TabBtn>
+        ))}
+      </TabRow>
+      <WindowBody width={CITY_BODY_WIDTH} maxHeight={CITY_BODY_HEIGHT}>
+        {tab === "policies" && <PoliciesTab city={city} t={t} />}
+        {tab === "features" && <FeaturesTab city={city} t={t} />}
+        {tab === "cityTools" && <CityToolsTab city={city} t={t} />}
+        {tab === "maintenance" && <MaintenanceTab city={city} onOpenFiles={() => setFilesOpen(true)} t={t} />}
+      </WindowBody>
+    </Window>
+  );
+  return (
+    <>
+      {box}
+      {filesOpen && <CityFileWindow busy={city.busy} onClose={() => setFilesOpen(false)} />}
+    </>
   );
 };

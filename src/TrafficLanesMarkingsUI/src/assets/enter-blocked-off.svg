@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- World icon: traffic waits before a blocked junction, as the game has it. Grey rim, a car ahead and a line to wait at. -->
+  <circle cx="24" cy="24" r="21.5" fill="#141a24" fill-opacity="0.92" stroke="#8f9aa8" stroke-width="3"/>
+  <rect x="18.5" y="8" width="11" height="8" rx="2" fill="#f0fbff" fill-opacity="0.5"/>
+  <path d="M14 21.5 H34" stroke="#f0fbff" stroke-opacity="0.5" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M24 39 V28 M18.5 33 L24 27.5 L29.5 33" stroke="#f0fbff" stroke-opacity="0.5" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

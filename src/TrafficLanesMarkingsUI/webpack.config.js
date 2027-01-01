@@ -77,6 +77,8 @@ module.exports = {
     library: { type: "module" },
     publicPath: `coui://ui-mods/`,
   },
+  // The game loads the bundle from disk, so the size recommendations for web pages do not apply.
+  performance: { hints: false },
   optimization: {
     minimize: true,
     minimizer: [new TerserPlugin({ extractComments: { banner: () => banner } })],

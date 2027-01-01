@@ -29,6 +29,9 @@ using UnityEngine.Scripting;
 //     types of a lane that has a restriction and leaves every other edge untouched. The calls
 //     are marked "TLM:"; the jobs are partial and carry m_TlmOwners, m_TlmRestrictions and
 //     m_TlmCity (the city's settings: nothing is added while the feature is switched off).
+//   - Behaviour: the edge of a junction lane kept for emergency vehicles on a call
+//     (m_TlmEmergencyLanes, Components/EmergencyLane) is closed to everyone else, in the same
+//     calls (CustomLanesModifiedSystem.Emergency.cs).
 //   - Namespace Game.Pathfind renamed, class renamed, [CompilerGenerated] dropped.
 //   - No Unity.Entities.Internal (mods cannot use the InternalCompilerInterface helpers): OnUpdate
 //     calls __TypeHandle.__AssignHandles and reads the fields directly, which is equivalent.
@@ -141,6 +144,10 @@ public partial class CustomLanesModifiedSystem : GameSystemBase
 
 		// TLM: the city's feature switches and policies, by value.
 		public TrafficLanesMarkings.Components.CitySettings m_TlmCity;
+
+		// TLM: the junction lanes for emergency vehicles on a call.
+		[ReadOnly]
+		public ComponentLookup<TrafficLanesMarkings.Components.EmergencyLane> m_TlmEmergencyLanes;
 
 		public void Execute()
 		{
@@ -587,6 +594,10 @@ public partial class CustomLanesModifiedSystem : GameSystemBase
 
 		// TLM: the city's feature switches and policies, by value.
 		public TrafficLanesMarkings.Components.CitySettings m_TlmCity;
+
+		// TLM: the junction lanes for emergency vehicles on a call.
+		[ReadOnly]
+		public ComponentLookup<TrafficLanesMarkings.Components.EmergencyLane> m_TlmEmergencyLanes;
 
 		public void Execute()
 		{
@@ -1319,7 +1330,8 @@ public partial class CustomLanesModifiedSystem : GameSystemBase
 					// TLM:
 					m_TlmOwners = TlmOwnerLookup(),
 					m_TlmRestrictions = TlmRestrictionLookup(),
-					m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current
+					m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current,
+					m_TlmEmergencyLanes = TlmEmergencyLaneLookup()
 				}, JobHandle.CombineDependencies(Dependency, outJobHandle));
 				jobHandle = JobHandle.CombineDependencies(jobHandle, jobHandle2);
 				chunks.Dispose(jobHandle2);
@@ -1363,7 +1375,8 @@ public partial class CustomLanesModifiedSystem : GameSystemBase
 					// TLM:
 					m_TlmOwners = TlmOwnerLookup(),
 					m_TlmRestrictions = TlmRestrictionLookup(),
-					m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current
+					m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current,
+					m_TlmEmergencyLanes = TlmEmergencyLaneLookup()
 				}, JobHandle.CombineDependencies(Dependency, outJobHandle2));
 				jobHandle = JobHandle.CombineDependencies(jobHandle, jobHandle3);
 				chunks2.Dispose(jobHandle3);

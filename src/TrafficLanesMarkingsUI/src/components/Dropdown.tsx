@@ -1,8 +1,8 @@
 // Dropdown built from divs. A native <select> crashes cohtml with an unhelpful runtime
-// error, and the cs2/ui Dropdown brings padding and typography that don't fit this compact
-// panel.
+// error, and the cs2/ui Dropdown takes the game's Back and Select keys while it is open, which
+// belong to the tools here. It looks like the dropdowns of the game's options.
 //
-// The menu is portalled to document.body: the toggle sits inside Panel (overflow-y: auto)
+// The menu is portalled to document.body: the toggle sits inside a window's scrolling body
 // and LineRowOuter (overflow: hidden for the accordion), and either would clip an absolutely
 // positioned menu. Its viewport position comes from the toggle's bounding box.
 //
@@ -11,12 +11,16 @@
 //     resolves them wrong, so state-dependent values go through the inline style.
 //   - No transform on hover.
 //   - The outside-click handler listens to click, not mousedown.
-//   - ▼ and ▲ render fine in cohtml, unlike chevrons and many other symbols.
 
 import { ReactNode, useState, useRef, useEffect, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { styled } from "../styles/styled";
+import { border } from "../styles/mixins";
 import { tokens as T } from "../styles/tokens";
+import { useInterfaceScale, useOpenMenu } from "../styles/interfaceStyle";
+import { fieldLook, Name, Swatch } from "./controls";
+import { Glyph, GLYPH } from "./Glyph";
+import { ScrollList } from "./ScrollList";
 
 export interface DropdownOption<V> {
   value: V;
@@ -25,6 +29,8 @@ export interface DropdownOption<V> {
   preview?: ReactNode;
   /** Pinned favourite, shown with a filled pin; callers sort pinned options first. */
   pinned?: boolean;
+  /** False: no pin button for this option in a list that has them. */
+  pinnable?: boolean;
 }
 
 export interface DropdownProps<V> {
@@ -45,38 +51,26 @@ export interface DropdownProps<V> {
 const Container = styled.div`
   position: relative;
   width: 100%;
-  font-size: ${T.fontSizeMd};
 `;
 
 const Toggle = styled.div`
+  ${fieldLook}
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: ${T.space1} ${T.space2};
-  background: rgba(8, 12, 18, 0.75);
-  color: ${T.colorTextPrimary};
-  border: 1rem solid ${T.colorBorderMid};
-  border-radius: ${T.radiusSm};
+  padding: 3rem ${T.space2};
   cursor: pointer;
   user-select: none;
-  transition: background ${T.transitionFast}, border-color ${T.transitionFast};
 
   &:hover {
-    background: rgba(8, 12, 18, 0.95);
-    border-color: ${T.colorBorderStrong};
+    background-color: ${T.colorFieldBgHover};
   }
 `;
 
-const Label = styled.span`
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-`;
-
 const Arrow = styled.span`
-  font-size: 9rem;
-  color: ${T.colorTextMuted};
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
   margin-left: ${T.space2};
 `;
 
@@ -84,44 +78,30 @@ const Arrow = styled.span`
 // surface smears the controls it covers.
 const Menu = styled.div`
   position: fixed;
-  background: ${T.colorSurfaceSolid};
-  border: 1rem solid ${T.colorBorderMid};
-  border-radius: ${T.radiusSm};
-  box-shadow: ${T.shadowMd};
+  background-color: ${T.colorMenuBg};
+  ${border(T.colorFieldBorder)}
   z-index: 999999;
-  max-height: 240rem;
-  overflow-y: auto;
-  font-size: ${T.fontSizeMd};
+  font-size: ${T.fontSizeSm};
+  pointer-events: auto;
 `;
 
+// The name in it (nowrap) sets the menu's shrink-wrap width. Its ellipsis only shows when the
+// screen-edge maxWidth limits the menu, and the pin is never cut off.
 const Item = styled.div`
   display: flex;
   align-items: center;
   padding: ${T.space1} ${T.space2};
-  color: ${T.colorTextPrimary};
+  color: ${T.colorMenuText};
   cursor: pointer;
   user-select: none;
-  transition: background ${T.transitionFast};
 
   &:hover {
-    background: ${T.colorRowBgHover};
+    background-color: ${T.colorMenuHover};
   }
 `;
 
-// nowrap sets the menu's shrink-wrap width. The ellipsis only shows when the screen-edge
-// maxWidth limits the menu, and the pin is never cut off.
-const ItemLabel = styled.span`
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-`;
-
-// Swatch before the label. flex-shrink 0 so a long label never squeezes it.
-const Preview = styled.span`
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
+// Swatch before the label.
+const Preview = styled(Swatch)`
   margin-right: ${T.space2};
 `;
 
@@ -135,29 +115,32 @@ const PinBtn = styled.span`
   border-radius: ${T.radiusSm};
 
   &:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 255, 255, 0.12);
   }
 `;
 
 // SVG star, since unicode glyph coverage in cohtml is unreliable.
-const PinIcon = ({ active }: { active: boolean }) => (
-  <svg width={12} height={12} viewBox="0 0 12 12" fill="none">
-    <path
-      d="M6 1 L7.4 4.2 L10.9 4.5 L8.2 6.8 L9 10.2 L6 8.4 L3 10.2 L3.8 6.8 L1.1 4.5 L4.6 4.2 Z"
-      fill={active ? "#f2c94c" : "none"}
-      stroke={active ? "#f2c94c" : "rgba(255, 255, 255, 0.4)"}
-      strokeWidth={1}
-    />
-  </svg>
-);
+const PinIcon = ({ active }: { active: boolean }) => {
+  const size = 12 * useInterfaceScale();
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none">
+      <path
+        d="M6 1 L7.4 4.2 L10.9 4.5 L8.2 6.8 L9 10.2 L6 8.4 L3 10.2 L3.8 6.8 L1.1 4.5 L4.6 4.2 Z"
+        fill={active ? "#f2c94c" : "none"}
+        stroke={active ? "#f2c94c" : "rgba(255, 255, 255, 0.4)"}
+        strokeWidth={1}
+      />
+    </svg>
+  );
+};
 
 const itemSelectedStyle = {
-  background: T.colorAccentDim,
-  color: T.colorTextPrimary,
+  backgroundColor: T.colorMenuHover,
 };
 
 export const Dropdown = <V,>({ value, options, onChange, placeholder = "—", onOpenChange, onTogglePin }: DropdownProps<V>) => {
   const [isOpen, setIsOpen] = useState(false);
+  useOpenMenu(isOpen);
   const setOpen = (next: boolean) => {
     setIsOpen(next);
     onOpenChange?.(next);
@@ -214,8 +197,10 @@ export const Dropdown = <V,>({ value, options, onChange, placeholder = "—", on
     <Container ref={containerRef}>
       <Toggle ref={toggleRef} onClick={() => setOpen(!isOpen)}>
         {selected?.preview && <Preview>{selected.preview}</Preview>}
-        <Label>{selected ? selected.label : placeholder}</Label>
-        <Arrow>{isOpen ? "▲" : "▼"}</Arrow>
+        <Name>{selected ? selected.label : placeholder}</Name>
+        <Arrow>
+          <Glyph src={isOpen ? GLYPH.up : GLYPH.down} $size={10} $color={T.colorFieldBorder} />
+        </Arrow>
       </Toggle>
       {isOpen && menuRect &&
         createPortal(
@@ -225,26 +210,28 @@ export const Dropdown = <V,>({ value, options, onChange, placeholder = "—", on
             // to its widest item, so long labels and the pin button fit.
             style={{ top: menuRect.top, left: menuRect.left, minWidth: menuRect.width, maxWidth: menuRect.maxWidth }}
           >
-            {options.map((opt, idx) => (
-              <Item
-                key={idx}
-                style={opt.value === value ? itemSelectedStyle : undefined}
-                onClick={() => handleSelect(opt.value)}
-              >
-                {opt.preview && <Preview>{opt.preview}</Preview>}
-                <ItemLabel>{opt.label}</ItemLabel>
-                {onTogglePin && (
-                  <PinBtn
-                    onClick={(e: React.MouseEvent) => {
-                      e.stopPropagation();
-                      onTogglePin(opt.value);
-                    }}
-                  >
-                    <PinIcon active={!!opt.pinned} />
-                  </PinBtn>
-                )}
-              </Item>
-            ))}
+            <ScrollList vertical $maxHeight="280rem">
+              {options.map((opt, idx) => (
+                <Item
+                  key={idx}
+                  style={opt.value === value ? itemSelectedStyle : undefined}
+                  onClick={() => handleSelect(opt.value)}
+                >
+                  {opt.preview && <Preview>{opt.preview}</Preview>}
+                  <Name>{opt.label}</Name>
+                  {onTogglePin && opt.pinnable !== false && (
+                    <PinBtn
+                      onClick={(e: React.MouseEvent) => {
+                        e.stopPropagation();
+                        onTogglePin(opt.value);
+                      }}
+                    >
+                      <PinIcon active={!!opt.pinned} />
+                    </PinBtn>
+                  )}
+                </Item>
+              ))}
+            </ScrollList>
           </Menu>,
           document.body,
         )}

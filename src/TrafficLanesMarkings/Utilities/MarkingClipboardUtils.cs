@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Game.Net;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
@@ -51,6 +52,7 @@ namespace TrafficLanesMarkings.Utilities
             public MarkingDotKey b;
             public int style;
             public float curvature;
+            public MarkingLineLook look;
         }
 
         /// <summary>One fill vertex. <c>dot</c> for a vertex on a dot; <c>cornerRoad</c> and
@@ -75,12 +77,31 @@ namespace TrafficLanesMarkings.Utilities
             public float offsetM;
         }
 
-        /// <summary>The settings of one road where it enters the junction (the "hide crosswalk
-        /// paint" switch).</summary>
+        /// <summary>A symbol or text on a lane. The lane is named as a dot is: its road (0 in a
+        /// road's copy) and its place among the lanes of that road, counted from the left as seen
+        /// from the junction, or along the copied road; <c>onward</c>: its traffic leaves the
+        /// junction, or drives the way the copied road runs. <c>distanceM</c> is counted from the
+        /// junction; in a road's copy from the road's start or, with <c>fromEnd</c>, its
+        /// end.</summary>
+        public struct Symbol
+        {
+            public int road;
+            public int lane;
+            public bool onward;
+            public bool fromEnd;
+            public float distanceM;
+            public RoadSymbolKind kind;
+            public RoadSymbolColour colour;
+            public string text;
+        }
+
+        /// <summary>The settings of one road where it enters the junction: how its crosswalk is
+        /// painted.</summary>
         public struct Approach
         {
             public int road;
             public MarkingApproachFlags flags;
+            public CrosswalkStyle crosswalk;
         }
 
         /// <summary>The player's choice for one of the game's lines along a road: hidden,
@@ -91,6 +112,7 @@ namespace TrafficLanesMarkings.Utilities
             public float lateralM;
             public MarkingEdgeLineMode mode;
             public int style;
+            public MarkingLineLook look;
         }
 
         /// <summary>Copied from a road, not from a junction; the one cannot be pasted on the
@@ -124,25 +146,26 @@ namespace TrafficLanesMarkings.Utilities
         public readonly List<MarkingArea> areas = new List<MarkingArea>();
         public readonly List<Vertex> vertices = new List<Vertex>();
         public readonly List<DotOffset> offsets = new List<DotOffset>();
+        public readonly List<Symbol> symbols = new List<Symbol>();
         public readonly List<Approach> approaches = new List<Approach>();
 
-        /// <summary>Whether the copy holds anything drawn: a line, a fill or a moved dot. One
-        /// without holds switches only.</summary>
-        public bool HasDrawings => lines.Count + areas.Count + offsets.Count > 0;
+        /// <summary>Whether the copy holds anything drawn: a line, a fill, a symbol or a moved dot.
+        /// One without holds switches only.</summary>
+        public bool HasDrawings => lines.Count + areas.Count + symbols.Count + offsets.Count > 0;
 
         public bool IsEmpty => !HasDrawings && approaches.Count == 0 && edgeLines.Count == 0 && !hideGameMarkings;
     }
 
     /// <summary>
-    /// Copying what was drawn on one junction (lines, their parts, fills, dot offsets, the
-    /// "hide the game's markings" switch, each road's "hide crosswalk paint" switch) and
+    /// Copying what was drawn on one junction (lines, their parts, fills, dot offsets, symbols, the
+    /// "hide the game's markings" switch, each road's crosswalk style) and
     /// pasting it on another, road by road clockwise
     /// and dot by dot across each road: the junction counterpart of
     /// <see cref="Systems.Emission.MarkingRoadDrawing"/>, with the road order of
     /// <see cref="TrafficLightProgramUtils.Paste"/>. A line or fill with a dot that has no
     /// counterpart is left out. Main thread.
     ///
-    /// The same for a road (lines, parts, fills, dot offsets, the whole-road switch and the
+    /// The same for a road (lines, parts, fills, dot offsets, symbols, the whole-road switch and the
     /// choice for each of the game's lines), pasted on another road. A road's rows of dots
     /// take the place of a junction's roads (<see cref="CollectRows"/>), and it goes on two
     /// ways round, as copied or end for end, where a junction has one per road. Along the
@@ -188,24 +211,26 @@ namespace TrafficLanesMarkings.Utilities
         public static bool IsGameMarkingsHidden(EntityManager em, Entity node)
             => em.HasComponent<MarkingOverride>(node) && em.GetComponentData<MarkingOverride>(node).HideAll;
 
-        /// <summary>Whether anything is drawn on the junction or road: a line, a fill or a moved dot.</summary>
+        /// <summary>Whether anything is drawn on the junction or road: a line, a fill, a symbol or a
+        /// moved dot.</summary>
         public static bool HasDrawn(EntityManager em, Entity node)
         {
             if (node == Entity.Null || !em.Exists(node)) return false;
             return (em.HasBuffer<MarkingLine>(node) && em.GetBuffer<MarkingLine>(node, isReadOnly: true).Length > 0)
                 || (em.HasBuffer<MarkingArea>(node) && em.GetBuffer<MarkingArea>(node, isReadOnly: true).Length > 0)
-                || (em.HasBuffer<MarkingPointOffset>(node) && em.GetBuffer<MarkingPointOffset>(node, isReadOnly: true).Length > 0);
+                || (em.HasBuffer<MarkingPointOffset>(node) && em.GetBuffer<MarkingPointOffset>(node, isReadOnly: true).Length > 0)
+                || MarkingSymbolUtils.Has(em, node);
         }
 
-        /// <summary>Whether the game's crosswalk paint is hidden across a road of the junction.</summary>
-        private static bool HasRoadSwitch(EntityManager em, Entity node)
+        /// <summary>Whether a road of the junction has a crosswalk that is not the game's own.</summary>
+        private static bool HasRoadSetting(EntityManager em, Entity node)
         {
             if (!em.HasBuffer<MarkingApproach>(node)) return false;
             var approaches = em.GetBuffer<MarkingApproach>(node, isReadOnly: true);
             for (int i = 0; i < approaches.Length; i++)
             {
-                // An entry can outlive its road (TLMUISystem.OnToggleApproachCrosswalk drops those).
-                if (approaches[i].flags != MarkingApproachFlags.None && RouteUtils.Touches(em, approaches[i].edge, node)) return true;
+                // An entry can outlive its road (TLMUISystem.OnSetApproachCrosswalk drops those).
+                if (approaches[i].HasSetting && RouteUtils.Touches(em, approaches[i].edge, node)) return true;
             }
             return false;
         }
@@ -215,11 +240,11 @@ namespace TrafficLanesMarkings.Utilities
             => em.HasBuffer<MarkingEdgeLine>(edge) && em.GetBuffer<MarkingEdgeLine>(edge, isReadOnly: true).Length > 0;
 
         /// <summary>A junction with something drawn, or with only a switch set: the game's
-        /// markings hidden, or a road's crosswalk paint. A road with something drawn, with the
+        /// markings hidden, or a road's crosswalk style. A road with something drawn, with the
         /// game's markings hidden, or with a choice for one of the game's lines.</summary>
         public static bool CanCopy(EntityManager em, Entity node)
             => IsJunction(em, node)
-                ? HasDrawn(em, node) || IsGameMarkingsHidden(em, node) || HasRoadSwitch(em, node)
+                ? HasDrawn(em, node) || IsGameMarkingsHidden(em, node) || HasRoadSetting(em, node)
                 : IsRoad(em, node) && (HasDrawn(em, node) || IsGameMarkingsHidden(em, node) || HasEdgeLines(em, node));
 
         /// <summary>A junction's copy goes on a junction, a road's copy on a road.</summary>
@@ -463,6 +488,36 @@ namespace TrafficLanesMarkings.Utilities
             return road >= 0;
         }
 
+        private static readonly List<RoadLane> s_RoadLanes = new List<RoadLane>(16);
+
+        /// <summary>Names the lane of a symbol (<see cref="MarkingClipboard.Symbol"/>);
+        /// <paramref name="fromStart"/>: seen from the start of its road, not from the end. False
+        /// when the road has no such lane.</summary>
+        private static bool TryNameLane(EntityManager em, in MarkingSymbol symbol, bool fromStart, out int lane, out bool onward)
+        {
+            onward = false;
+            RoadLanes.Collect(em, symbol.edge, s_RoadLanes);
+            lane = RoadLanes.Find(s_RoadLanes, symbol.lateralM);
+            if (lane < 0) return false;
+            onward = s_RoadLanes[lane].against != fromStart;
+            if (!fromStart) lane = s_RoadLanes.Count - 1 - lane;
+            return true;
+        }
+
+        /// <summary>A copied symbol on a road of the junction or road pasted on. False when the road
+        /// has no lane in that place with the same traffic, or is too short.</summary>
+        private static bool TryMapSymbol(EntityManager em, in MarkingClipboard.Symbol copied, Entity edge, bool fromStart, bool atEnd, out MarkingSymbol symbol)
+        {
+            symbol = default;
+            RoadLanes.Collect(em, edge, s_RoadLanes);
+            if (copied.lane < 0 || copied.lane >= s_RoadLanes.Count || !RoadSurface.TryGet(em, edge, out var road) || copied.distanceM > road.length) return false;
+            var lane = s_RoadLanes[fromStart ? copied.lane : s_RoadLanes.Count - 1 - copied.lane];
+            if (lane.against == fromStart == copied.onward) return false;
+            symbol = new MarkingSymbol { edge = edge, lateralM = lane.lateralM, atEnd = atEnd, distanceM = copied.distanceM, kind = copied.kind, colour = copied.colour };
+            symbol.text.CopyFromTruncated(copied.text ?? "");
+            return true;
+        }
+
         // ---- Copy ----
 
         /// <summary>The junction's or the road's markings and switches, or null when it has
@@ -494,6 +549,7 @@ namespace TrafficLanesMarkings.Utilities
                         b = KeyOf(roads, lines[i].targetEdge, lines[i].targetGapIndex),
                         style = lines[i].style,
                         curvature = lines[i].curvature,
+                        look = lines[i].look,
                     });
                 }
                 if (em.HasBuffer<MarkingSegment>(node))
@@ -544,16 +600,37 @@ namespace TrafficLanesMarkings.Utilities
                 }
             }
 
+            if (em.HasBuffer<MarkingSymbol>(node))
+            {
+                var symbols = em.GetBuffer<MarkingSymbol>(node, isReadOnly: true);
+                for (int i = 0; i < symbols.Length; i++)
+                {
+                    int road = isRoad ? 0 : roads.FindIndex(r => r.edge == symbols[i].edge);
+                    if (road < 0 || !TryNameLane(em, symbols[i], isRoad || roads[road].nodeIsStart, out int lane, out bool onward)) continue;
+                    clipboard.symbols.Add(new MarkingClipboard.Symbol
+                    {
+                        road = road,
+                        lane = lane,
+                        onward = onward,
+                        fromEnd = isRoad && symbols[i].atEnd,
+                        distanceM = symbols[i].distanceM,
+                        kind = symbols[i].kind,
+                        colour = symbols[i].colour,
+                        text = symbols[i].text.ToString(),
+                    });
+                }
+            }
+
             if (em.HasBuffer<MarkingApproach>(node))
             {
                 var approaches = em.GetBuffer<MarkingApproach>(node, isReadOnly: true);
                 for (int i = 0; i < approaches.Length; i++)
                 {
-                    if (approaches[i].flags == MarkingApproachFlags.None) continue;
+                    if (!approaches[i].HasSetting) continue;
                     for (int r = 0; r < roads.Count; r++)
                     {
                         if (roads[r].edge != approaches[i].edge) continue;
-                        clipboard.approaches.Add(new MarkingClipboard.Approach { road = r, flags = approaches[i].flags });
+                        clipboard.approaches.Add(new MarkingClipboard.Approach { road = r, flags = approaches[i].flags, crosswalk = approaches[i].crosswalk });
                         break;
                     }
                 }
@@ -563,10 +640,10 @@ namespace TrafficLanesMarkings.Utilities
             {
                 var edgeLines = em.GetBuffer<MarkingEdgeLine>(node, isReadOnly: true);
                 for (int i = 0; i < edgeLines.Length; i++)
-                    clipboard.edgeLines.Add(new MarkingClipboard.EdgeLine { lateralM = edgeLines[i].lateralM, mode = edgeLines[i].mode, style = edgeLines[i].style });
+                    clipboard.edgeLines.Add(new MarkingClipboard.EdgeLine { lateralM = edgeLines[i].lateralM, mode = edgeLines[i].mode, style = edgeLines[i].style, look = edgeLines[i].look });
             }
 
-            Mod.log.Debug($"marking clipboard: copied {(isRoad ? "road" : "node")} {node.Index}: {roads.Count} {(isRoad ? "row(s)" : "road(s)")}, {clipboard.lines.Count} line(s), {clipboard.areas.Count} fill(s), {clipboard.offsets.Count} dot offset(s), {clipboard.approaches.Count} road setting(s), {clipboard.edgeLines.Count} game line choice(s), game markings hidden={clipboard.hideGameMarkings}");
+            Mod.log.Debug($"marking clipboard: copied {(isRoad ? "road" : "node")} {node.Index}: {roads.Count} {(isRoad ? "row(s)" : "road(s)")}, {clipboard.lines.Count} line(s), {clipboard.areas.Count} fill(s), {clipboard.offsets.Count} dot offset(s), {clipboard.symbols.Count} symbol(s), {clipboard.approaches.Count} road setting(s), {clipboard.edgeLines.Count} game line choice(s), game markings hidden={clipboard.hideGameMarkings}");
             return clipboard.IsEmpty ? null : clipboard;
         }
 
@@ -603,6 +680,8 @@ namespace TrafficLanesMarkings.Utilities
         /// <summary>What Paste needs to know about the junction or road it writes to.</summary>
         private sealed class Target
         {
+            public EntityManager em;
+            public Entity owner;
             public readonly List<Road> roads = new List<Road>();
             public List<MarkingEndpoint> endpoints;
             public List<MarkingCornerAnchor> corners;
@@ -632,6 +711,8 @@ namespace TrafficLanesMarkings.Utilities
         {
             var target = new Target
             {
+                em = em,
+                owner = node,
                 endpoints = MarkingEndpointExtractor.Extract(em, node),
                 corners = MarkingEndpointExtractor.ExtractCornerAnchors(em, node),
             };
@@ -665,27 +746,29 @@ namespace TrafficLanesMarkings.Utilities
             public readonly List<MarkingSegment> segments = new List<MarkingSegment>();
             public readonly List<MarkingArea> areas = new List<MarkingArea>();
             public readonly List<MarkingAreaVertex> vertices = new List<MarkingAreaVertex>();
+            public readonly List<MarkingSymbol> symbols = new List<MarkingSymbol>();
             /// <summary>A road: the choices for the game's lines that it has.</summary>
             public readonly List<MarkingEdgeLine> edgeLines = new List<MarkingEdgeLine>();
-            /// <summary>Lines and fills with a dot that has no counterpart.</summary>
+            /// <summary>Lines and fills with a dot, and symbols with a lane, that has no
+            /// counterpart.</summary>
             public int skipped;
             /// <summary>Moved dots that have no counterpart.</summary>
             public int skippedDots;
             /// <summary>A road: choices for a line of the game's that it does not have.</summary>
             public int skippedChoices;
 
-            public int Pasted => lines.Count + areas.Count;
+            public int Pasted => lines.Count + areas.Count + symbols.Count;
         }
 
         /// <summary>What a paste wrote and what it left out, for the panel's result line.</summary>
         public struct PasteResult
         {
-            /// <summary>Lines and fills.</summary>
+            /// <summary>Lines, fills and symbols.</summary>
             public int drawn;
             public int movedDots;
             /// <summary>A road: the game's lines a choice was set for.</summary>
             public int lineChoices;
-            /// <summary>Lines and fills with a dot that has no counterpart, moved dots without
+            /// <summary>Lines, fills and symbols without a counterpart, moved dots without
             /// one, and choices for a line the road does not have.</summary>
             public int skipped;
         }
@@ -716,7 +799,26 @@ namespace TrafficLanesMarkings.Utilities
             {
                 var approach = clipboard.approaches[i];
                 if (approach.road < 0 || approach.road >= roads.Count) continue;
-                mapped.approaches.Add(new MarkingApproach { edge = roads[Rotated(approach.road, rotation, roads.Count)].edge, flags = approach.flags });
+                mapped.approaches.Add(new MarkingApproach { edge = roads[Rotated(approach.road, rotation, roads.Count)].edge, flags = approach.flags, crosswalk = approach.crosswalk });
+            }
+
+            for (int i = 0; i < clipboard.symbols.Count; i++)
+            {
+                var copied = clipboard.symbols[i];
+                bool matched = false;
+                MarkingSymbol symbol = default;
+                if (target.isRoad)
+                {
+                    bool asCopied = Rotated(rotation, 0, 2) == 0;
+                    matched = TryMapSymbol(target.em, copied, target.owner, asCopied, copied.fromEnd == asCopied, out symbol);
+                }
+                else if (copied.road >= 0 && copied.road < roads.Count)
+                {
+                    var road = roads[Rotated(copied.road, rotation, roads.Count)];
+                    matched = TryMapSymbol(target.em, copied, road.edge, road.nodeIsStart, !road.nodeIsStart, out symbol);
+                }
+                if (matched) mapped.symbols.Add(symbol);
+                else mapped.skipped++;
             }
 
             // Copied line index → line index here, for the lines' parts and for fill vertices
@@ -741,6 +843,7 @@ namespace TrafficLanesMarkings.Utilities
                     targetGapIndex = gapB,
                     style = line.style,
                     curvature = line.curvature,
+                    look = line.look,
                 });
             }
 
@@ -794,7 +897,7 @@ namespace TrafficLanesMarkings.Utilities
                         mapped.skippedChoices++;
                         continue;
                     }
-                    mapped.edgeLines.Add(new MarkingEdgeLine { lateralM = lateral, mode = choice.mode, style = choice.style, signature = target.signature });
+                    mapped.edgeLines.Add(new MarkingEdgeLine { lateralM = lateral, mode = choice.mode, style = choice.style, look = choice.look, signature = target.signature });
                 }
             }
             return mapped;
@@ -802,7 +905,7 @@ namespace TrafficLanesMarkings.Utilities
 
         /// <summary>Dry run of <see cref="Paste"/> at one rotation, writing nothing: how many
         /// lines and fills it would paste and skip, how many dots it would move, and on how
-        /// many roads it would set the crosswalk paint switch (on a road: for how many of the
+        /// many roads it would set the crosswalk style (on a road: for how many of the
         /// game's lines it would set a choice).</summary>
         public static bool Preview(EntityManager em, Entity node, MarkingClipboard clipboard, int rotation,
             out int pasted, out int skipped, out int movedDots, out int roadSwitches)
@@ -828,7 +931,7 @@ namespace TrafficLanesMarkings.Utilities
 
         /// <summary>Whether a paste at a rotation gives the junction anything of the copy that
         /// depends on the rotation, from the counts of the dry run: a line, a fill or a moved
-        /// dot; for a copy of switches only, a road's crosswalk paint switch or a choice for
+        /// dot; for a copy of switches only, a road's crosswalk style or a choice for
         /// one of the game's lines. (The "hide the game's markings" switch is the same at
         /// every rotation.) So a road's copy of choices for the game's lines with nothing
         /// drawn writes only the way round at which one of them has its line on the road:
@@ -902,9 +1005,10 @@ namespace TrafficLanesMarkings.Utilities
 
         /// <summary>Replaces what is drawn on the junction with the copied markings at
         /// <paramref name="rotation"/> (see <see cref="Map"/>), and sets its "hide the game's
-        /// markings" switch and its roads' crosswalk paint switches to the copied ones.
+        /// markings" switch and its roads' crosswalk styles to the copied ones.
         /// <paramref name="result"/> counts what was written and what was skipped: a line or
-        /// fill is skipped when a dot of it has no counterpart here, a moved dot when it has
+        /// fill is skipped when a dot of it has no counterpart here, a raised island also when it would
+        /// lie on a lane of a road, a moved dot when it has
         /// none, a choice for one of the game's lines when the road has no such line. Writes
         /// whatever the rotation gives, also nothing: callers check with
         /// <see cref="TryBestRotation"/> or the dry run (Preview) first.</summary>
@@ -926,6 +1030,9 @@ namespace TrafficLanesMarkings.Utilities
             Write(em, node, mapped.segments);
             Write(em, node, mapped.areas);
             Write(em, node, mapped.vertices);
+            Write(em, node, mapped.symbols);
+            // A raised island on a lane of a road, which cannot be closed there, is left out.
+            int onLanes = IslandLanes.RemoveOnRoadLanes(em, node);
             // As the panel's switch leaves it: no buffer when no road has a setting.
             if (mapped.approaches.Count > 0) Write(em, node, mapped.approaches);
             else if (em.HasBuffer<MarkingApproach>(node)) em.RemoveComponent<MarkingApproach>(node);
@@ -942,12 +1049,12 @@ namespace TrafficLanesMarkings.Utilities
 
             result = new PasteResult
             {
-                drawn = mapped.Pasted,
+                drawn = mapped.Pasted - onLanes,
                 movedDots = mapped.offsets.Count,
                 lineChoices = mapped.edgeLines.Count,
-                skipped = mapped.skipped + mapped.skippedDots + mapped.skippedChoices,
+                skipped = mapped.skipped + mapped.skippedDots + mapped.skippedChoices + onLanes,
             };
-            Mod.log.Debug($"marking clipboard: pasted to {(clipboard.isRoad ? "road" : "node")} {node.Index}, rotation {rotation}: {mapped.lines.Count} line(s), {mapped.areas.Count} fill(s), {mapped.offsets.Count} dot offset(s), {mapped.approaches.Count} road setting(s), {mapped.edgeLines.Count} game line choice(s); skipped {mapped.skipped} line(s) and fill(s), {mapped.skippedDots} dot offset(s), {mapped.skippedChoices} game line choice(s)");
+            Mod.log.Debug($"marking clipboard: pasted to {(clipboard.isRoad ? "road" : "node")} {node.Index}, rotation {rotation}: {mapped.lines.Count} line(s), {mapped.areas.Count} fill(s), {mapped.offsets.Count} dot offset(s), {mapped.symbols.Count} symbol(s), {mapped.approaches.Count} road setting(s), {mapped.edgeLines.Count} game line choice(s); skipped {mapped.skipped} line(s), fill(s) and symbol(s), {mapped.skippedDots} dot offset(s), {mapped.skippedChoices} game line choice(s)");
             return true;
         }
 
@@ -998,8 +1105,8 @@ namespace TrafficLanesMarkings.Utilities
         // ---- What the player changed since a paste ----
 
         /// <summary>Fingerprint of what Paste writes and only the player changes afterwards:
-        /// lines, fills and their vertices, dot offsets, the "hide the game's markings" switch
-        /// and the roads' crosswalk paint switches; on a road also the choices for the game's
+        /// lines, fills and their vertices, dot offsets, symbols, the "hide the game's markings" switch
+        /// and the roads' crosswalk styles; on a road also the choices for the game's
         /// lines. The lines' parts are in
         /// <see cref="SegmentsHash"/>, because the topology rewrites those once after a paste.</summary>
         public static ulong DrawnHash(EntityManager em, Entity node)
@@ -1018,6 +1125,7 @@ namespace TrafficLanesMarkings.Utilities
                     h.Add(lines[i].targetGapIndex);
                     h.Add(lines[i].style);
                     h.Add(lines[i].curvature);
+                    lines[i].look.AddTo(ref h);
                 }
             }
             else h.Add(0);
@@ -1035,6 +1143,10 @@ namespace TrafficLanesMarkings.Utilities
                     h.Add(areas[i].fillAngleDeg);
                     h.Add(areas[i].fillSpacingM);
                     h.Add(areas[i].fillLineStyle);
+                    h.Add((uint)areas[i].islandSurface);
+                    h.Add(areas[i].islandHeightM);
+                    h.Add(areas[i].kerbWidthM);
+                    h.Add(areas[i].cornerRadiusM);
                 }
             }
             else h.Add(0);
@@ -1073,6 +1185,7 @@ namespace TrafficLanesMarkings.Utilities
                 {
                     h.Add(approaches[i].edge);
                     h.Add((uint)approaches[i].flags);
+                    h.Add((uint)approaches[i].crosswalk);
                 }
             }
             else h.Add(0);
@@ -1085,10 +1198,32 @@ namespace TrafficLanesMarkings.Utilities
                     h.Add(edgeLines[i].lateralM);
                     h.Add((uint)edgeLines[i].mode);
                     h.Add(edgeLines[i].style);
+                    edgeLines[i].look.AddTo(ref h);
                 }
             }
             else h.Add(0);
+            HashSymbols(em, node, ref h);
             return h.Value;
+        }
+
+        /// <summary>Adds the symbols of a junction or road; the marking panel watches them with it
+        /// too.</summary>
+        public static void HashSymbols(EntityManager em, Entity node, ref Fnv1a h)
+        {
+            int count = MarkingSymbolUtils.Count(em, node);
+            h.Add(count);
+            for (int i = 0; i < count; i++)
+            {
+                var symbol = em.GetBuffer<MarkingSymbol>(node, isReadOnly: true)[i];
+                h.Add(symbol.edge);
+                h.Add(symbol.lateralM);
+                h.Add(symbol.atEnd);
+                h.Add(symbol.distanceM);
+                h.Add((uint)symbol.kind);
+                h.Add((uint)symbol.colour);
+                h.Add(symbol.text.Length);
+                for (int c = 0; c < symbol.text.Length; c++) h.Add((uint)symbol.text[c]);
+            }
         }
 
         /// <summary>Fingerprint of the lines' parts: where each begins and ends, its style and

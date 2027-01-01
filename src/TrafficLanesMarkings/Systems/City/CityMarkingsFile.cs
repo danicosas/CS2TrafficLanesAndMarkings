@@ -11,6 +11,8 @@ using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
+using TrafficLanesMarkings.Systems.Lanes;
+using TrafficLanesMarkings.Systems.UI;
 using TrafficLanesMarkings.Utilities;
 
 namespace TrafficLanesMarkings.Systems.City
@@ -49,24 +51,31 @@ namespace TrafficLanesMarkings.Systems.City
     ///   TLM city markings / version N / city NAME
     ///   roadtype TYPE NAME, roadline METRES LOOK
     ///                                           version 2: the city's defaults per road type,
-    ///                                           as in a pack's file (RoadTypeRecords)
+    ///                                           as in a pack's file (RoadTypeRecords), each line
+    ///                                           where it was seen
+    ///   roadpositions plain, roadsection SECTION METRES LOOK
+    ///                                           version 3: the lines are named as in a pack's
+    ///                                           file in a city that drives on the left too
     ///   junction x y z automatic|manual roads   a junction and its number of roads (left
     ///                                           out by the first files of version 1), then
     ///                                           its markings' records
     ///   road ax ay az bx by bz mx my mz NAME    a road: start, end, middle, road type; then
     ///                                           its markings' records
-    ///   hide, heading, row, line, part, fill, vertex, offset, approach, gameline
+    ///   hide, heading, row, line, part, fill, vertex, offset, symbol, approach, gameline
     ///                                           as in a marking preset file, for the junction
-    ///                                           or road above
-    /// A city without defaults per road type is written as version 1, which the versions of
-    /// the mod before them read.
+    ///                                           or road above; symbol, and vertex with an
+    ///                                           arc, since version 4
+    /// A city without symbols and arcs is written as version 3, or as version 1 when it has no
+    /// defaults per road type either, which the versions of the mod before them read.
     /// </summary>
     internal sealed class CityMarkings
     {
-        public const int kFileVersion = 2;
+        public const int kFileVersion = 4;
+        // The highest version without symbols and arcs (MarkingPresetFile.IsPlain).
+        private const int kPlainVersion = 3;
         // The highest version without defaults per road type.
         private const int kVersionWithoutTypes = 1;
-        private const string kHeader = "TLM city markings";
+        internal const string kHeader = "TLM city markings";
         private const string kAutomatic = "automatic";
         private const string kManual = "manual";
 
@@ -101,9 +110,20 @@ namespace TrafficLanesMarkings.Systems.City
             typesWritten = RoadTypeRecords.Append(types, typeLines);
             var text = new StringBuilder();
             text.Append(kHeader).Append('\n');
-            text.Append("version ").Append(typesWritten > 0 ? kFileVersion : kVersionWithoutTypes).Append('\n');
+            int version = places.Exists(place => !MarkingPresetFile.IsPlain(place.markings)) ? kFileVersion
+                : typesWritten > 0 ? kPlainVersion : kVersionWithoutTypes;
+            text.Append("version ").Append(version).Append('\n');
             text.Append("city ").Append(city.Replace('\n', ' ').Replace('\r', ' ')).Append('\n');
             text.Append(types);
+            AppendPlaces(text);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, text.ToString(), new UTF8Encoding(false));
+        }
+
+        /// <summary>The junctions and roads with their markings: everything after the defaults
+        /// per road type, and what a city file holds as its markings (MarkingFileKind).</summary>
+        internal void AppendPlaces(StringBuilder text)
+        {
             for (int i = 0; i < places.Count; i++)
             {
                 MarkedPlace place = places[i];
@@ -124,8 +144,6 @@ namespace TrafficLanesMarkings.Systems.City
                 }
                 MarkingPresetFile.AppendRecords(text, place.markings);
             }
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllText(path, text.ToString(), new UTF8Encoding(false));
         }
 
         /// <summary>Reads a file written by <see cref="Write"/>. Throws FormatException, with
@@ -142,7 +160,7 @@ namespace TrafficLanesMarkings.Systems.City
 
             var data = new CityMarkings();
             // Null for a file of a version that has no such records.
-            RoadTypeRecords types = version > kVersionWithoutTypes ? new RoadTypeRecords() : null;
+            RoadTypeRecords types = version > kVersionWithoutTypes ? new RoadTypeRecords(asSeen: true) : null;
             for (int n = 2; n < lines.Length; n++)
             {
                 string line = lines[n].Trim();
@@ -160,7 +178,10 @@ namespace TrafficLanesMarkings.Systems.City
             return data;
         }
 
-        private void ReadLine(string line)
+        /// <summary>Reads one line after the version line, trimmed, but no default per road
+        /// type. Throws FormatException, OverflowException or IndexOutOfRangeException for one
+        /// that cannot be read.</summary>
+        internal void ReadLine(string line)
         {
             // A city without a name: the line was trimmed.
             if (line == "city") return;
@@ -222,7 +243,12 @@ namespace TrafficLanesMarkings.Systems.City
                     // Null for what is neither a junction nor a road, and for one that has
                     // nothing of the player's.
                     MarkingClipboard copied = MarkingClipboardUtils.Copy(em, owner);
-                    if (copied == null) continue;
+                    if (copied == null)
+                    {
+                        // A junction set to manual with nothing drawn on it: the switch goes alone.
+                        if (isRoad || !IsManual(em, owner)) continue;
+                        copied = new MarkingClipboard();
+                    }
                     if (isRoad)
                     {
                         if (!TrafficRules.TryDescribe(em, prefabs, owner, out EdgeRecord road))
@@ -249,6 +275,10 @@ namespace TrafficLanesMarkings.Systems.City
             }
             return data;
         }
+
+        private static bool IsManual(EntityManager em, Entity owner)
+            => em.HasComponent<Node>(owner) && em.HasComponent<MarkingNodeSettings>(owner)
+               && em.GetComponentData<MarkingNodeSettings>(owner).autoMode == MarkingAutoMode.Manual;
     }
 
     /// <summary>
@@ -256,16 +286,17 @@ namespace TrafficLanesMarkings.Systems.City
     /// junction and road of the file is looked up by position, the way the traffic rules import
     /// does it (<see cref="TrafficRulesImporter"/>); then <see cref="Apply"/> pastes one
     /// junction's or road's markings at a time through MarkingClipboardUtils.Paste, the way
-    /// round they were exported (MarkingClipboardUtils.HomeRotation). One that is not found, or
-    /// that has markings already, is skipped and left as it is, and so is a junction whose
-    /// number of roads is not the one the file gives for it: its markings name every dot by
-    /// road order, and would land on other roads.
+    /// round they were exported (MarkingClipboardUtils.HomeRotation). One that is not found is
+    /// skipped, and so is a junction whose number of roads is not the one the file gives for it:
+    /// its markings name every dot by road order, and would land on other roads. One that has
+    /// markings already is left as it is, unless the importer is told to replace them.
     /// </summary>
     internal sealed class CityMarkingsImporter
     {
         private readonly EntityManager _em;
         private readonly CityMarkings _data;
         private readonly TrafficRulesImporter _finder;
+        private readonly bool _replace;
         // For each place of the file, its index among the finder's junctions or roads.
         private readonly int[] _ids;
 
@@ -285,11 +316,16 @@ namespace TrafficLanesMarkings.Systems.City
         /// <summary>On the junctions and roads that were pasted: lines, fills, moved dots and
         /// line choices that had no place there.</summary>
         public int PartsSkipped { get; private set; }
+        /// <summary>Ways through junctions that the raised islands of the file close.</summary>
+        public int ClosedWays { get; private set; }
+        /// <summary>Lanes whose only way on leads over such an island and stays open.</summary>
+        public int OpenWays { get; private set; }
 
-        public CityMarkingsImporter(EntityManager em, PrefabSystem prefabs, bool leftHandTraffic, CityMarkings data, NativeArray<Entity> worldNodes)
+        public CityMarkingsImporter(EntityManager em, PrefabSystem prefabs, bool leftHandTraffic, CityMarkings data, NativeArray<Entity> worldNodes, bool replace = false)
         {
             _em = em;
             _data = data;
+            _replace = replace;
             // The file's junctions and roads as a traffic rules file lists them, without rules.
             var where = new TrafficRules();
             _ids = new int[data.places.Count];
@@ -330,13 +366,20 @@ namespace TrafficLanesMarkings.Systems.City
                 return false;
             }
             // Anything of the player's, a switch too: a paste would replace it.
-            if (MarkingClipboardUtils.CanCopy(_em, owner))
+            if (!_replace && MarkingClipboardUtils.CanCopy(_em, owner))
             {
                 Occupied++;
                 return false;
             }
             if (markings.IsEmpty)
             {
+                if (!markings.isRoad && place.autoMode == MarkingAutoMode.Manual)
+                {
+                    // Nothing to do for a junction without markings.
+                    if (MarkingClipboardUtils.CanCopy(_em, owner)) TLMUISystem.ResetMarkings(_em, owner);
+                    SetAutoMode(owner, place.autoMode, drawn: false);
+                    return true;
+                }
                 NoFit++;
                 return false;
             }
@@ -356,14 +399,28 @@ namespace TrafficLanesMarkings.Systems.City
                     return false;
                 }
             }
+            var outlines = IslandLanes.Outlines(_em, owner);
             if (!MarkingClipboardUtils.Paste(_em, owner, markings, rotation, out MarkingClipboardUtils.PasteResult result))
             {
                 NotFound++;
                 return false;
             }
+            if (!markings.isRoad) CountClosed(owner, outlines);
             PartsSkipped += result.skipped;
             if (!markings.isRoad) SetAutoMode(owner, place.autoMode, result.drawn > 0);
             return true;
+        }
+
+        /// <summary>What the islands that were just pasted close. The player is not asked about each
+        /// junction of a file, so a lane that would have no way on keeps it.</summary>
+        private void CountClosed(Entity node, List<NativeArray<float3>> before)
+        {
+            if (!TLMUISystem.TlmBuildsLanes() || !IslandLanes.HasIslands(_em, node)) return;
+            IslandLanes.Effect effect = IslandLanes.Judge(_em, node, before);
+            OpenWays += effect.deadEnds.Count;
+            IslandLanes.KeepDeadEndsOpen(_em, node, effect);
+            ClosedWays += effect.closed.Count;
+            _em.World.GetOrCreateSystemManaged<IslandCheckSystem>().Accept(node, effect);
         }
 
         /// <summary>The junction's automatic / manual switch, as the panel sets it

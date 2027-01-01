@@ -90,6 +90,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             _shift = false;
         }
 
+        protected override void OnViewSwitched() => _nextSummaryTime = 0f;
+
         protected override void OnToolUpdate()
         {
             var keyboard = Keyboard.current;
@@ -255,7 +257,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 {
                     float3 middle = (curves[i].m_Bezier.a + curves[i].m_Bezier.d) * 0.5f;
                     float distanceSq = math.distancesq(middle, cameraPosition);
-                    if (distanceSq <= maxDistanceSq) _near.Add((distanceSq, edges[i]));
+                    if (distanceSq <= maxDistanceSq && IsInView(EntityManager, edges[i])) _near.Add((distanceSq, edges[i]));
                 }
             }
             _near.Sort((a, b) => a.distanceSq.CompareTo(b.distanceSq));

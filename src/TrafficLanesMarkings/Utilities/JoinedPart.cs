@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Colossal.Entities;
 using Colossal.Mathematics;
 using Game.Net;
 using Game.Prefabs;
@@ -11,11 +12,18 @@ namespace TrafficLanesMarkings.Utilities
     /// A road that is joined with another into one, as seen in the direction of the joined
     /// road. A road drawn the other way is <see cref="turned"/>: its ends, its curve, its left
     /// and right and its lanes are then given as if it ran the joined road's way, as the game
-    /// does before it compares two roads (NodeReductionSystem.CanMove). Used by Remove node to
-    /// make the join and by SegmentRuleSystem to hand the settings over. Main thread.
+    /// does before it compares two roads (NodeReductionSystem.CanMove). Used by Remove node and the
+    /// Roundabout builder to make the join and by SegmentRuleSystem to hand the settings over. Main
+    /// thread.
     /// </summary>
     public readonly struct JoinedPart
     {
+        // What the game compares when it asks whether two roads are raised alike.
+        private static readonly CompositionFlags s_HeightKinds = new CompositionFlags(
+            CompositionFlags.General.Elevated | CompositionFlags.General.Tunnel,
+            CompositionFlags.Side.Raised | CompositionFlags.Side.Lowered,
+            CompositionFlags.Side.Raised | CompositionFlags.Side.Lowered);
+
         public readonly Entity edge;
         public readonly bool turned;
 
@@ -61,9 +69,42 @@ namespace TrafficLanesMarkings.Utilities
         /// <summary>A value for the left and one for the right.</summary>
         public float2 Seen(float2 sides) => turned ? sides.yx : sides;
 
-        /// <summary>Whether the zoning grid is shifted by half a cell at that end.</summary>
+        /// <summary>Whether the zoning grid is shifted by half a cell at that end. Never for a
+        /// track or path, which has none.</summary>
         public bool IsHalfAligned(EntityManager em, bool atStart)
-            => (em.GetComponentData<Road>(edge).m_Flags & (atStart != turned ? Game.Net.RoadFlags.StartHalfAligned : Game.Net.RoadFlags.EndHalfAligned)) != 0;
+            => em.HasComponent<Road>(edge) && (em.GetComponentData<Road>(edge).m_Flags & (atStart != turned ? Game.Net.RoadFlags.StartHalfAligned : Game.Net.RoadFlags.EndHalfAligned)) != 0;
+
+        /// <summary>Whether the road is on the ground, raised, lowered, a bridge or a tunnel;
+        /// raised and lowered for each side.</summary>
+        public CompositionFlags HeightKind(EntityManager em, NetGeometryData geometry)
+        {
+            var ends = em.GetComponentData<Edge>(edge);
+            em.TryGetComponent(ends.m_Start, out Elevation start);
+            em.TryGetComponent(edge, out Elevation middle);
+            em.TryGetComponent(ends.m_End, out Elevation end);
+            return Seen(NetCompositionHelpers.GetElevationFlags(start, middle, end, geometry)) & s_HeightKinds;
+        }
+
+        /// <summary>Same upgrades, and the same trees and other replaced parts, on the same side
+        /// as seen along the joined road.</summary>
+        public bool HasSameUpgrades(EntityManager em, JoinedPart other)
+        {
+            em.TryGetComponent(edge, out Upgraded a);
+            em.TryGetComponent(other.edge, out Upgraded b);
+            if (Seen(a.m_Flags) != other.Seen(b.m_Flags)) return false;
+
+            bool hasA = em.TryGetBuffer(edge, true, out DynamicBuffer<SubReplacement> partsA);
+            bool hasB = em.TryGetBuffer(other.edge, true, out DynamicBuffer<SubReplacement> partsB);
+            int count = hasA ? partsA.Length : 0;
+            if (count != (hasB ? partsB.Length : 0)) return false;
+            for (int i = 0; i < count; i++)
+            {
+                bool found = false;
+                for (int j = 0; j < count && !found; j++) found = Seen(partsA[i]).Equals(other.Seen(partsB[j]));
+                if (!found) return false;
+            }
+            return true;
+        }
 
         /// <summary>The lanes of a turned road and those of the joined road in the same place:
         /// see <see cref="LaneConnectorUtils.TryMirrorLanes"/>. A road that runs the joined

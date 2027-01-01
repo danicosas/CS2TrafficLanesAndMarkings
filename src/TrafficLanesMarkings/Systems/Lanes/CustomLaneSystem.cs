@@ -40,14 +40,31 @@ using UnityEngine.Scripting;
 //     carries m_Tlm; CreateNodeLane is renamed CreateNodeLaneVanilla (a wrapper of the old
 //     name stands in front of it); TlmBeginGroup / TlmEndGroup around ProcessCarConnectPositions;
 //     TlmGroupBlocked in the master-lane loop; TlmYield after CalculateYieldOffset (priority
-//     signs); m_TlmConnectors, m_TlmArrows, m_TlmRules, m_TlmSigns, m_TlmSpeeds, m_TlmTypeSpeeds
-//     and m_TlmCityEntity in OnUpdate.
+//     signs); m_TlmConnectors, m_TlmArrows, m_TlmRules, m_TlmSigns, m_TlmSpeeds, m_TlmTypeSpeeds,
+//     m_TlmLightPrograms and m_TlmCityEntity in OnUpdate.
 //   - Behaviour: feature switches and policies. m_TlmCity carries the city's settings
 //     (Components/CitySettings) into the job; the hand-written half skips the data of a
 //     switched-off feature and applies a policy where the player has set nothing.
 //   - Behaviour: speed limits and default speeds per road type. TlmSpeed
 //     (CustomLaneSystem.Speed.cs) replaces the prefab's speed where an edge lane, an edge
 //     connection lane or a junction connect position takes it.
+//   - Behaviour: center turn lanes (CustomLaneSystem.TurnLane.cs), only on a road that has one.
+//     TlmCenterLanes before a junction's car lanes are built; TlmCreateEntries after the lanes
+//     along a road; TlmCrossesCenter, TlmTurnCenter and TlmEntry in CreateEdgeConnectionLane;
+//     TlmTurnCenter in CreateNodeConnectionLane; TlmCarriageway and TlmEdgeSpeed where a car
+//     lane along a road gets its carriageway number and speed.
+//   - Behaviour: TlmCrossingLights (CustomLaneSystem.LevelCrossing.cs) gives the pedestrian
+//     crossings of a level crossing signals, only at a junction with a light program and not while
+//     another mod runs the lights (m_TlmProgramsStoodDown).
+//   - Behaviour: with the policy for it on (m_TlmEmergencyLanes), the connections that connectors
+//     and arrows take away are built for emergency vehicles on a call only
+//     (CustomLaneSystem.Emergency.cs): TlmEmergencyLanes after the master lanes of a source group;
+//     TlmEmergencyRules and TlmMarkEmergency in CreateNodeLaneVanilla, for no other lane.
+//   - Behaviour: raised islands of the marking editor close the lanes that cross them, only at a
+//     junction that has one (CustomLaneSystem.Islands.cs): m_TlmIslands in OnUpdate,
+//     TlmBeginIslands before a junction's car lanes are built, TlmOnIsland in
+//     CreateNodeLaneVanilla when a lane's curve is settled, TlmSideOnIsland in the same method where
+//     a driveway is joined to the lane.
 //   - Namespace Game.Net renamed, class renamed, [CompilerGenerated] dropped.
 //   - No Unity.Entities.Internal (mods cannot use the InternalCompilerInterface helpers): OnUpdate
 //     calls __TypeHandle.__AssignHandles and reads the fields directly, which is equivalent.
@@ -609,10 +626,23 @@ public partial class CustomLaneSystem : GameSystemBase
 		[ReadOnly]
 		public BufferLookup<TrafficLanesMarkings.Components.RoadTypeSpeed> m_TlmTypeSpeeds;
 
+		// TLM: manual and timed traffic lights per junction node.
+		[ReadOnly]
+		public ComponentLookup<TrafficLanesMarkings.Components.TrafficLightProgram> m_TlmLightPrograms;
+
+		// TLM: whether another mod runs the lights in place of the programs.
+		public bool m_TlmProgramsStoodDown;
+
 		public Entity m_TlmCityEntity;
 
 		// TLM: the city's feature switches and policies, by value.
 		public TrafficLanesMarkings.Components.CitySettings m_TlmCity;
+
+		// TLM: whether lanes for emergency vehicles on a call are built.
+		public bool m_TlmEmergencyLanes;
+
+		// TLM: raised islands per junction node.
+		public TlmIslandData m_TlmIslands;
 
 		[ReadOnly]
 		public bool m_EditorMode;
@@ -740,6 +770,8 @@ public partial class CustomLaneSystem : GameSystemBase
 							nativeList2.Clear();
 						}
 						CreateEdgeLanes(chunkIndex, ref random, owner, laneBuffer, composition, edge, edgeGeometry, segment, isSingleCurve, nativeArray5.Length != 0, ownerTemp);
+						// TLM: center turn lanes, the lanes that lead into one.
+						TlmCreateEntries(chunkIndex, ref edgeLaneIndex, ref connectionIndex, ref random, owner, laneBuffer, composition.m_Edge, edgeGeometry, segment, isSingleCurve, nativeArray5.Length != 0, ownerTemp);
 					}
 					else if (nativeArray9.Length != 0)
 					{
@@ -921,6 +953,10 @@ public partial class CustomLaneSystem : GameSystemBase
 						GetNodeConnectPositions(entity3, 0f, nativeList3, nativeList4, includeAnchored: false, ref groupIndex2, out var middleRadius2, out var roundaboutSize2, out var intersectionFlags2);
 						bool flag7 = groupIndex2 <= 2;
 						GetMiddleConnections(entity3, ownerTemp3.m_Original, middleConnections, tempEdgeTargets, nativeList7, nativeList8, ref groupIndex2);
+						// TLM: raised islands.
+						TlmBeginIslands(chunkIndex, laneBuffer, entity3, middleConnections, nativeArray5.Length != 0);
+						// TLM: center turn lanes.
+						TlmCenterLanes(laneBuffer, nativeList3, nativeList4, middleRadius2 > 0f, nativeArray5.Length != 0);
 						FilterMainCarConnectPositions(nativeList3, nativeList5);
 						FilterMainCarConnectPositions(nativeList4, nativeList6);
 						int prevLaneIndex = 0;
@@ -1140,6 +1176,8 @@ public partial class CustomLaneSystem : GameSystemBase
 										}
 									}
 								}
+								// TLM: what connectors and arrows took away, for emergency vehicles on a call.
+								TlmEmergencyLanes(chunkIndex, prevLaneIndex, random4, entity3, laneBuffer, middleConnections, connectPosition4, nativeList6, intersectionFlags2, ownerTemp3);
 								prevLaneIndex += 256;
 							}
 							nativeList8.Clear();
@@ -3493,6 +3531,8 @@ public partial class CustomLaneSystem : GameSystemBase
 
 		private void CreateNodeConnectionLane(int jobIndex, ref int nodeLaneIndex, ref Unity.Mathematics.Random random, Entity owner, LaneBuffer laneBuffer, MiddleConnection middleConnection, CompositionFlags intersectionFlags, bool useGroundPosition, bool isTemp, Temp ownerTemp)
 		{
+			// TLM: center turn lanes, as in CreateEdgeConnectionLane.
+			bool tlmTurned = TlmTurnCenter(laneBuffer, ref middleConnection);
 			Owner component = new Owner
 			{
 				m_Owner = owner
@@ -3609,6 +3649,11 @@ public partial class CustomLaneSystem : GameSystemBase
 					curve.m_Bezier = MathUtils.Invert(curve.m_Bezier);
 				}
 				curve.m_Length = math.distance(float6, middleConnection.m_ConnectPosition.m_Position);
+			}
+			// TLM: the place on a turned center lane, as the lane counts it.
+			if (tlmTurned)
+			{
+				middleConnection.m_TargetCurvePos = 1f - middleConnection.m_TargetCurvePos;
 			}
 			Lane lane = default;
 			uint num = 0u;
@@ -3837,6 +3882,13 @@ public partial class CustomLaneSystem : GameSystemBase
 
 		private void CreateEdgeConnectionLane(int jobIndex, ref int edgeLaneIndex, ref Unity.Mathematics.Random random, Entity owner, LaneBuffer laneBuffer, Segment startSegment, Segment endSegment, NetCompositionData prefabCompositionData, CompositionData compositionData, NetCompositionLane prefabCompositionLaneData, ConnectPosition connectPosition, int connectionIndex, bool isSingleCurve, bool useGroundPosition, bool isSource, bool isTemp, Temp ownerTemp)
 		{
+			// TLM: center turn lanes. No lane straight across one into a driveway...
+			if (TlmCrossesCenter(owner, startSegment, endSegment, prefabCompositionLaneData, connectPosition, isSource))
+			{
+				return;
+			}
+			// TLM: ...and the curve between one and a driveway bends the way it is driven.
+			bool tlmTurned = TlmTurnCenter(owner, ref prefabCompositionLaneData, connectPosition);
 			float t = prefabCompositionLaneData.m_Position.x / math.max(1f, prefabCompositionData.m_Width) + 0.5f;
 			Owner component = new Owner
 			{
@@ -4039,6 +4091,11 @@ public partial class CustomLaneSystem : GameSystemBase
 				}
 				curve2.m_Length = math.distance(float6, connectPosition.m_Position);
 			}
+			// TLM: the place on a turned center lane, as the lane counts it.
+			if (tlmTurned)
+			{
+				t2 = 1f - t2;
+			}
 			Lane lane = default;
 			if (isSource)
 			{
@@ -4056,9 +4113,11 @@ public partial class CustomLaneSystem : GameSystemBase
 			if ((prefabCompositionLaneData.m_Flags & LaneFlags.Road) != 0)
 			{
 				// TLM: speed limits.
-				component4.m_DefaultSpeedLimit = TlmSpeed(owner, prefabCompositionLaneData, compositionData.m_SpeedLimit);
+				component4.m_DefaultSpeedLimit = TlmEdgeSpeed(owner, prefabCompositionLaneData, compositionData.m_SpeedLimit);
 				component4.m_Curviness = NetUtils.CalculateCurviness(curve2, netLaneData.m_Width);
 				component4.m_CarriagewayGroup = (ushort)((b << 8) | prefabCompositionLaneData.m_Carriageway);
+				// TLM: center turn lanes.
+				component4.m_CarriagewayGroup |= TlmCarriageway(owner, prefabCompositionLaneData);
 				component4.m_Flags |= CarLaneFlags.Unsafe | CarLaneFlags.SideConnection;
 				if (isSource)
 				{
@@ -4106,6 +4165,8 @@ public partial class CustomLaneSystem : GameSystemBase
 					component6.m_Flags |= UtilityLaneFlags.PipelineConnection;
 				}
 			}
+			// TLM: center turn lanes: an entry has a course of its own.
+			TlmEntry(laneBuffer, ref lane, ref curve2, ref component4, netLaneData.m_Width);
 			uint num3 = (uint)(prefabCompositionLaneData.m_Group | (connectionIndex + 4 << 8));
 			LaneKey laneKey = new LaneKey(lane, component2.m_Prefab, connectPosition.m_LaneData.m_Flags);
 			LaneKey laneKey2 = laneKey;
@@ -4365,9 +4426,11 @@ public partial class CustomLaneSystem : GameSystemBase
 			if ((laneFlags & LaneFlags.Road) != 0)
 			{
 				// TLM: speed limits.
-				component5.m_DefaultSpeedLimit = TlmSpeed(owner, prefabCompositionLaneData, compositionData.m_SpeedLimit);
+				component5.m_DefaultSpeedLimit = TlmEdgeSpeed(owner, prefabCompositionLaneData, compositionData.m_SpeedLimit);
 				component5.m_Curviness = NetUtils.CalculateCurviness(curveData, netLaneData.m_Width);
 				component5.m_CarriagewayGroup = (ushort)((segmentIndex.x << 8) | prefabCompositionLaneData.m_Carriageway);
+				// TLM: center turn lanes.
+				component5.m_CarriagewayGroup |= TlmCarriageway(owner, prefabCompositionLaneData);
 				if ((laneFlags & LaneFlags.Invert) != 0)
 				{
 					component5.m_Flags |= CarLaneFlags.Invert;
@@ -7264,6 +7327,11 @@ public partial class CustomLaneSystem : GameSystemBase
 					}
 				}
 				curve.m_Length = MathUtils.Length(curve.m_Bezier);
+				// TLM: no lane leads over a raised island.
+				if (i == 0 && TlmOnIsland(jobIndex, laneBuffer, owner, sourcePosition, targetPosition, laneFlags, group, curve.m_Bezier, netLaneData.m_Width, isUnsafe))
+				{
+					return false;
+				}
 				bool flag3 = false;
 				CarLane component5 = default;
 				if ((laneFlags & LaneFlags.Road) != 0)
@@ -7554,7 +7622,8 @@ public partial class CustomLaneSystem : GameSystemBase
 								t.x = math.lerp(0f, t.x, 0.5f);
 							}
 						}
-						if (num9 < value.m_Distance)
+						// TLM: no way from a driveway leads over a raised island.
+						if (num9 < value.m_Distance && !TlmSideOnIsland(laneBuffer, owner, value, curve, t.x, laneFlags))
 						{
 							value.m_Distance = num9;
 							value.m_TargetLane = prefabRef.m_Prefab;
@@ -7596,6 +7665,8 @@ public partial class CustomLaneSystem : GameSystemBase
 					m_SkipLaneQueue.Enqueue(lane);
 					continue;
 				}
+				// TLM: the signal and the right of way of a lane for emergency vehicles.
+				TlmEmergencyRules(laneBuffer, owner, ref flag3, ref component5);
 				LaneKey laneKey = new LaneKey(lane, prefabRef.m_Prefab, laneFlags);
 				LaneKey laneKey2 = laneKey;
 				if (isTemp)
@@ -7708,6 +7779,8 @@ public partial class CustomLaneSystem : GameSystemBase
 					entityArchetype = (((laneFlags & LaneFlags.Master) == 0) ? netLaneArchetypeData.m_NodeLaneArchetype : netLaneArchetypeData.m_NodeMasterArchetype);
 				}
 				Entity e = m_CommandBuffer.CreateEntity(jobIndex, entityArchetype);
+				// TLM: marks a lane for emergency vehicles.
+				TlmMarkEmergency(jobIndex, laneBuffer, e);
 				if (((netCompositionData.m_State | netCompositionData2.m_State) & CompositionState.Hidden) != 0)
 				{
 					m_CommandBuffer.RemoveComponent(jobIndex, e, in m_HideLaneTypes);
@@ -8890,7 +8963,8 @@ public partial class CustomLaneSystem : GameSystemBase
 				}
 				component5.m_Bezier = NetUtils.StraightCurve(sourcePosition.m_Position, targetPosition.m_Position);
 				component5.m_Length = math.distance(sourcePosition.m_Position, targetPosition.m_Position);
-				hasSignals &= (startCompositionData.m_Flags.m_General & CompositionFlags.General.TrafficLights) != 0;
+				// TLM: a level crossing with a program has lights on its pedestrian crossings too.
+				hasSignals &= (startCompositionData.m_Flags.m_General & CompositionFlags.General.TrafficLights) != 0 || TlmCrossingLights(owner, startCompositionData.m_Flags);
 				if (component5.m_Length >= 0.1f)
 				{
 					float2 y = math.normalizesafe(targetPosition.m_Position.xz - sourcePosition.m_Position.xz);
@@ -9589,8 +9663,12 @@ public partial class CustomLaneSystem : GameSystemBase
 			m_TlmSigns = TlmSignLookup(),
 			m_TlmSpeeds = TlmSpeedLookup(),
 			m_TlmTypeSpeeds = TlmTypeSpeedLookup(),
+			m_TlmLightPrograms = TlmLightProgramLookup(),
+			m_TlmProgramsStoodDown = TrafficLanesMarkings.Systems.City.ModConflicts.ProgramsStoodDown,
 			m_TlmCityEntity = TlmCityEntity(),
 			m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current,
+			m_TlmEmergencyLanes = EmergencyLanesOn,
+			m_TlmIslands = TlmIslandLookups(),
 			m_EditorMode = m_ToolSystem.actionMode.IsEditor(),
 			m_RandomSeed = RandomSeed.Next(),
 			m_DefaultTheme = m_CityConfigurationSystem.defaultTheme,

@@ -8,6 +8,7 @@ using Game.Tools;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
+using UnityEngine.InputSystem;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Utilities;
 
@@ -16,11 +17,18 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// <summary>
     /// Lane Connectors: decide, lane by lane, where traffic may go through a junction.
     ///
-    /// Select a junction; a marker appears where each car lane meets it. Click the marker of
-    /// an incoming lane, then click markers of outgoing lanes to add or remove connectors. A
-    /// lane with connectors connects only to them; a lane without keeps what the game built
-    /// (shown as thin grey curves). The connectors are saved on the junction's node
-    /// (<see cref="LaneConnector"/>) and applied by CustomLaneSystem.Connectors.cs.
+    /// Select a junction; a marker appears where each car lane and each tram, train and metro
+    /// track meets it. Click the marker of an incoming lane, then click markers of outgoing lanes
+    /// to add or remove connectors. A lane with connectors connects only to them; a lane without
+    /// keeps what the game built (shown as thin grey curves). The connectors are saved on the
+    /// junction's node (<see cref="LaneConnector"/>) and applied by CustomLaneSystem.Connectors.cs
+    /// and CustomLaneSystem.Tracks.cs.
+    ///
+    /// Of tracks the tool offers those the game can lead into each other
+    /// (<see cref="TrackConnectorUtils"/>). A lane that cars and trams share has connectors for
+    /// both: a click picks it for cars, Alt+click for trams, Shift+click for both, as in Traffic
+    /// Manager: President Edition. Metro tracks and tunnels are reached through the underground
+    /// view.
     ///
     /// Right-click or Esc steps back: lane, junction, then closes the tool. The reset key
     /// removes the junction's connectors; the stay-in-lane key cycles through presets that
@@ -36,9 +44,16 @@ namespace TrafficLanesMarkings.Systems.Tool
         // Hint and message keys; each needs an entry in the UI's mods/toolbar.tsx.
         public const string kHint = "laneConnectors";
         public const string kHintNode = "laneConnectors.node";
+        public const string kHintNodeShared = "laneConnectors.node.shared";
+        public const string kHintNodeIsland = "laneConnectors.node.island";
+        public const string kHintNodeSharedIsland = "laneConnectors.node.shared.island";
         public const string kHintLane = "laneConnectors.lane";
+        public const string kHintLaneTrack = "laneConnectors.lane.track";
+        public const string kHintLaneBoth = "laneConnectors.lane.both";
         public const string kMsgRoundabout = "laneConnectors.roundabout";
         public const string kMsgIncompatible = "laneConnectors.incompatible";
+        public const string kMsgTrackBend = "laneConnectors.trackBend";
+        public const string kMsgIsland = "laneConnectors.island";
         public const string kMsgStayBoth = "laneConnectors.stay.both";
         public const string kMsgStayForward = "laneConnectors.stay.forward";
         public const string kMsgStayBackward = "laneConnectors.stay.backward";
@@ -66,7 +81,23 @@ namespace TrafficLanesMarkings.Systems.Tool
         public override string toolID => nameof(TrafficLanesMarkings) + ".LaneConnectorTool";
         public override string ToolKey => kToolKey;
         public override string ToggleActionName => TLMSetting.ToggleLaneConnectorTool;
-        public override string HintKey => _selected == Entity.Null ? kHint : (_sourceIndex >= 0 ? kHintLane : kHintNode);
+        public override string HintKey
+        {
+            get
+            {
+                if (_selected == Entity.Null) return kHint;
+                if (_sourceIndex < 0 && _closedByIsland.Count > 0) return _hasShared ? kHintNodeSharedIsland : kHintNodeIsland;
+                if (_sourceIndex < 0) return _hasShared ? kHintNodeShared : kHintNode;
+                switch (_sourceKinds)
+                {
+                    case ConnectorKinds.Track: return kHintLaneTrack;
+                    case ConnectorKinds.Road | ConnectorKinds.Track: return kHintLaneBoth;
+                    default: return kHintLane;
+                }
+            }
+        }
+
+        protected override void OnViewSwitched() => _nextSummaryTime = 0f;
 
         private CityConfigurationSystem _cityConfigurationSystem;
         private EntityQuery _connectorNodeQuery;
@@ -78,11 +109,21 @@ namespace TrafficLanesMarkings.Systems.Tool
         // tool is active: the game rebuilds the junction a frame or two after each change.
         private readonly List<LaneEnd> _ends = new List<LaneEnd>();
         private readonly List<LaneLink> _links = new List<LaneLink>();
+        // The connections raised islands of the marking editor close there.
+        private readonly List<LaneLink> _closedByIsland = new List<LaneLink>();
         // The selected incoming lane, by name, and its index in _ends this frame (-1: none).
         private bool _hasSource;
         private Entity _sourceEdge;
         private byte _sourceLane;
         private int _sourceIndex = -1;
+        // What the lane was picked for: cars, trams and trains, or both.
+        private ConnectorKinds _sourceKinds;
+        // The outgoing tracks the game can lead the selected track to, as indices into _ends.
+        private readonly List<int> _trackTargets = new List<int>();
+        // For each of _ends whether the game can lead a track from there, or to there.
+        private readonly List<bool> _trackOpen = new List<bool>();
+        // Whether a lane that cars and trams share comes in at the junction.
+        private bool _hasShared;
         // Index into _ends of the marker under the cursor, or -1.
         private int _hoveredEnd = -1;
         private Entity _hoveredJunction;
@@ -111,6 +152,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         public Entity SelectedNode => _selected;
         public IReadOnlyList<LaneEnd> Ends => _ends;
         public IReadOnlyList<LaneLink> Links => _links;
+        public IReadOnlyList<LaneLink> ClosedByIsland => _closedByIsland;
         public int SelectedSourceIndex => _sourceIndex;
         public int HoveredEndIndex => _hoveredEnd;
 
@@ -156,6 +198,9 @@ namespace TrafficLanesMarkings.Systems.Tool
             _selected = Entity.Null;
             _ends.Clear();
             _links.Clear();
+            _closedByIsland.Clear();
+            _trackOpen.Clear();
+            _hasShared = false;
             ClearSource();
             _hoveredEnd = -1;
             _stayNode = Entity.Null;
@@ -168,6 +213,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             _sourceEdge = Entity.Null;
             _sourceLane = 0;
             _sourceIndex = -1;
+            _sourceKinds = ConnectorKinds.None;
+            _trackTargets.Clear();
         }
 
         protected override void OnToolUpdate()
@@ -181,10 +228,16 @@ namespace TrafficLanesMarkings.Systems.Tool
             // The selected junction can disappear under the tool (bulldozed, rebuilt).
             if (_selected != Entity.Null)
             {
-                if (LaneConnectorUtils.CollectLaneEnds(EntityManager, _selected, _ends))
-                    LaneConnectorUtils.CollectLinks(EntityManager, _selected, _ends, _links);
+                if (LaneConnectorUtils.CollectLaneEnds(EntityManager, _selected, _ends, tracks: true))
+                {
+                    LaneConnectorUtils.CollectLinks(EntityManager, _selected, _ends, _links, tracks: true);
+                    LaneConnectorUtils.CollectClosedByIsland(EntityManager, _selected, _ends, _closedByIsland);
+                    FindOpenTracks();
+                }
                 else
+                {
                     Deselect();
+                }
             }
 
             _sourceIndex = -1;
@@ -194,7 +247,10 @@ namespace TrafficLanesMarkings.Systems.Tool
                 {
                     if (_ends[i].isSource && _ends[i].Is(_sourceEdge, _sourceLane)) { _sourceIndex = i; break; }
                 }
-                if (_sourceIndex < 0) ClearSource();
+                // Tracks can be added to a road or taken away under the tool.
+                if (_sourceIndex >= 0) _sourceKinds &= _ends[_sourceIndex].kinds;
+                if (_sourceIndex < 0 || _sourceKinds == ConnectorKinds.None) ClearSource();
+                else FindTrackTargets();
             }
 
             _hoveredEnd = FindEndUnderCursor();
@@ -206,7 +262,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 Entity junction = ResolveHoveredJunction();
                 if (junction != Entity.Null && junction != _selected)
                 {
-                    var state = LaneConnectorUtils.GetState(EntityManager, junction);
+                    var state = LaneConnectorUtils.GetState(EntityManager, junction, tracks: true);
                     if (state != ConnectorNodeState.NotEligible)
                     {
                         _hoveredJunction = junction;
@@ -231,8 +287,46 @@ namespace TrafficLanesMarkings.Systems.Tool
                 CloseTool();
         }
 
+        private void FindOpenTracks()
+        {
+            _hasShared = false;
+            _trackOpen.Clear();
+            for (int i = 0; i < _ends.Count; i++) _trackOpen.Add(false);
+            for (int i = 0; i < _ends.Count; i++)
+            {
+                if (!_ends[i].isSource || _ends[i].trackTypes == TrackTypes.None) continue;
+                _hasShared |= _ends[i].roadTypes != RoadTypes.None;
+                TrackConnectorUtils.CollectTargets(EntityManager, _ends, i, _trackTargets);
+                if (_trackTargets.Count > 0) _trackOpen[i] = true;
+                for (int t = 0; t < _trackTargets.Count; t++) _trackOpen[_trackTargets[t]] = true;
+            }
+            _trackTargets.Clear();
+        }
+
+        private void FindTrackTargets()
+        {
+            _trackTargets.Clear();
+            if ((_sourceKinds & ConnectorKinds.Track) != 0) TrackConnectorUtils.CollectTargets(EntityManager, _ends, _sourceIndex, _trackTargets);
+        }
+
+        /// <summary>What a click on an outgoing lane connects or disconnects, of what the
+        /// incoming lane was picked for. A track connector the game can no longer build, because
+        /// the junction was moved, can still be taken away.</summary>
+        private ConnectorKinds KindsTo(int target)
+        {
+            if (_sourceIndex < 0 || _ends[target].isSource) return ConnectorKinds.None;
+            var kinds = ConnectorKinds.None;
+            if ((_sourceKinds & ConnectorKinds.Road) != 0 && (_ends[_sourceIndex].roadTypes & _ends[target].roadTypes) != 0) kinds |= ConnectorKinds.Road;
+            if ((_sourceKinds & ConnectorKinds.Track) != 0
+                && (_trackTargets.Contains(target) || LaneConnectorUtils.IsConnected(EntityManager, _selected, _ends[_sourceIndex], _ends[target], ConnectorKinds.Track)))
+                kinds |= ConnectorKinds.Track;
+            return kinds;
+        }
+
         /// <summary>The marker under the cursor: any incoming lane, and outgoing lanes once an
-        /// incoming lane is selected. Compared on the ground, where the markers are drawn.</summary>
+        /// incoming lane is selected. Compared on the ground, where the markers are drawn. A
+        /// track that is driven both ways has one marker for both: outgoing where the selected
+        /// track can lead to it, otherwise incoming.</summary>
         private int FindEndUnderCursor()
         {
             if (_ends.Count == 0 || !HitSomething || InputManager.instance.mouseOverUI) return -1;
@@ -241,7 +335,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             float bestDistanceSq = kMarkerHitRadius * kMarkerHitRadius;
             for (int i = 0; i < _ends.Count; i++)
             {
-                if (!_ends[i].isSource && _sourceIndex < 0) continue;
+                if (!_ends[i].isSource && (_sourceIndex < 0 || (_ends[i].twoway && KindsTo(i) == ConnectorKinds.None))) continue;
                 float3 marker = MarkerPosition(_ends[i]);
                 if (math.abs(marker.y - CursorWorldPos.y) > kMarkerHitHeight) continue;
                 float distanceSq = math.distancesq(marker.xz, CursorWorldPos.xz);
@@ -272,19 +366,25 @@ namespace TrafficLanesMarkings.Systems.Tool
                         _sourceEdge = end.edge;
                         _sourceLane = end.laneIndex;
                         _sourceIndex = _hoveredEnd;
+                        _sourceKinds = PickedKinds(end.kinds);
+                        FindTrackTargets();
                     }
                     return;
                 }
                 if (_sourceIndex < 0) return;
 
                 var source = _ends[_sourceIndex];
-                if ((source.roadTypes & end.roadTypes) == 0)
+                ConnectorKinds kinds = KindsTo(_hoveredEnd);
+                if (kinds == ConnectorKinds.None)
                 {
-                    ShowMessage(kMsgIncompatible);
+                    bool sameTracks = (_sourceKinds & ConnectorKinds.Track) != 0 && (source.trackTypes & end.trackTypes) != 0;
+                    ShowMessage(sameTracks ? kMsgTrackBend : kMsgIncompatible);
                     return;
                 }
-                bool added = LaneConnectorUtils.Toggle(EntityManager, _selected, source, end);
-                log.Debug($"LaneConnectorToolSystem: node {_selected.Index} edge {source.edge.Index} lane {source.laneIndex} -> edge {end.edge.Index} lane {end.laneIndex}: {(added ? "added" : "removed")}");
+                bool closed = IsClosedByIsland(_sourceIndex, _hoveredEnd, kinds);
+                bool added = LaneConnectorUtils.Toggle(EntityManager, _selected, source, end, kinds);
+                if (added && closed) ShowMessage(kMsgIsland);
+                log.Debug($"LaneConnectorToolSystem: node {_selected.Index} edge {source.edge.Index} lane {source.laneIndex} -> edge {end.edge.Index} lane {end.laneIndex} ({kinds}): {(added ? "added" : "removed")}");
                 _stayMode = -1;
                 _fastRefreshFrames = kFastRefreshFrames;
                 return;
@@ -302,6 +402,22 @@ namespace TrafficLanesMarkings.Systems.Tool
                 _hoveredJunction = Entity.Null;
                 log.Debug($"LaneConnectorToolSystem: selected node {_selected.Index}");
             }
+        }
+
+        /// <summary>Whether a raised island closes this connection for any of these kinds: a connector
+        /// there leads nowhere until the island goes.</summary>
+        public bool IsClosedByIsland(int source, int target, ConnectorKinds kinds)
+            => _closedByIsland.Exists(link => link.source == source && link.target == target && (link.kinds & kinds) != 0);
+
+        /// <summary>What a click picks an incoming lane for. On one that cars and trams share:
+        /// cars, with Alt trams, with Shift both.</summary>
+        private static ConnectorKinds PickedKinds(ConnectorKinds kinds)
+        {
+            const ConnectorKinds kBoth = ConnectorKinds.Road | ConnectorKinds.Track;
+            if (kinds != kBoth) return kinds;
+            var keyboard = Keyboard.current;
+            if (keyboard != null && keyboard.shiftKey.isPressed) return kBoth;
+            return keyboard != null && keyboard.altKey.isPressed ? ConnectorKinds.Track : ConnectorKinds.Road;
         }
 
         /// <summary>One step back: the lane, then the junction. With nothing selected the
@@ -329,8 +445,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         /// directions, one, the other, none, and round again.</summary>
         private void CycleStayInLane()
         {
-            int roads = CountRoads();
-            if (roads > kStayInLaneMaxRoads)
+            if (CountRoads(ConnectorKinds.Road) > kStayInLaneMaxRoads || CountRoads(ConnectorKinds.Track) > kStayInLaneMaxRoads)
             {
                 ShowMessage(kMsgStayTooMany);
                 return;
@@ -354,15 +469,16 @@ namespace TrafficLanesMarkings.Systems.Tool
             else ShowMessage(kMsgStayBackward);
         }
 
-        private int CountRoads()
+        // How many roads and tracks have lanes of one kind at the junction.
+        private int CountRoads(ConnectorKinds kind)
         {
             int roads = 0;
             for (int i = 0; i < _ends.Count; i++)
             {
-                bool first = true;
+                bool first = (_ends[i].kinds & kind) != 0;
                 for (int j = 0; j < i && first; j++)
                 {
-                    if (_ends[j].edge == _ends[i].edge && _ends[j].edgeEnd == _ends[i].edgeEnd) first = false;
+                    if ((_ends[j].kinds & kind) != 0 && _ends[j].edge == _ends[i].edge && _ends[j].edgeEnd == _ends[i].edgeEnd) first = false;
                 }
                 if (first) roads++;
             }
@@ -392,13 +508,24 @@ namespace TrafficLanesMarkings.Systems.Tool
             }
         }
 
-        /// <summary>Whether the source lane at this index of <see cref="Ends"/> has connectors.</summary>
-        public bool IsOverridden(int endIndex)
-            => _selected != Entity.Null && LaneConnectorUtils.IsOverridden(EntityManager, _selected, _ends[endIndex]);
+        /// <summary>Whether the source lane at this index of <see cref="Ends"/> has connectors of
+        /// these kinds.</summary>
+        public bool IsOverridden(int endIndex, ConnectorKinds kinds)
+            => _selected != Entity.Null && LaneConnectorUtils.IsOverridden(EntityManager, _selected, _ends[endIndex], kinds);
 
         /// <summary>Whether the player connected the selected incoming lane to this target.</summary>
         public bool IsConnectedToSelection(int targetIndex)
-            => _sourceIndex >= 0 && LaneConnectorUtils.IsConnected(EntityManager, _selected, _ends[_sourceIndex], _ends[targetIndex]);
+            => _sourceIndex >= 0 && LaneConnectorUtils.IsConnected(EntityManager, _selected, _ends[_sourceIndex], _ends[targetIndex], _sourceKinds);
+
+        /// <summary>Whether a click on this outgoing lane would connect or disconnect it.</summary>
+        public bool CanConnectSelection(int targetIndex) => KindsTo(targetIndex) != ConnectorKinds.None;
+
+        /// <summary>What the selected incoming lane was picked for.</summary>
+        public ConnectorKinds SelectedKinds => _sourceKinds;
+
+        /// <summary>Whether the game can lead any track from this incoming lane, or to this
+        /// outgoing one.</summary>
+        public bool IsTrackOpen(int endIndex) => _trackOpen[endIndex];
 
         /// <summary>The connections the player made on junctions near the camera, for the
         /// overlay. Searched again every half second, when the camera has moved, and every
@@ -423,7 +550,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 for (int i = 0; i < nodes.Length; i++)
                 {
                     float distanceSq = math.distancesq(EntityManager.GetComponentData<Node>(nodes[i]).m_Position, cameraPosition);
-                    if (distanceSq <= maxDistanceSq) near.Add((distanceSq, nodes[i]));
+                    if (distanceSq <= maxDistanceSq && IsInView(EntityManager, nodes[i])) near.Add((distanceSq, nodes[i]));
                 }
             }
             near.Sort((a, b) => a.distanceSq.CompareTo(b.distanceSq));
@@ -431,13 +558,13 @@ namespace TrafficLanesMarkings.Systems.Tool
             for (int n = 0; n < near.Count && n < kSummaryMaxNodes; n++)
             {
                 Entity node = near[n].node;
-                if (!LaneConnectorUtils.CollectLaneEnds(EntityManager, node, _summaryEnds)) continue;
-                LaneConnectorUtils.CollectLinks(EntityManager, node, _summaryEnds, _summaryLinks);
+                if (!LaneConnectorUtils.CollectLaneEnds(EntityManager, node, _summaryEnds, tracks: true)) continue;
+                LaneConnectorUtils.CollectLinks(EntityManager, node, _summaryEnds, _summaryLinks, tracks: true);
                 for (int i = 0; i < _summaryLinks.Count; i++)
                 {
                     var link = _summaryLinks[i];
                     var source = _summaryEnds[link.source];
-                    if (!LaneConnectorUtils.IsOverridden(EntityManager, node, source)) continue;
+                    if (!LaneConnectorUtils.IsOverridden(EntityManager, node, source, link.kinds)) continue;
                     _summary.Add(new SummaryLink
                     {
                         node = node,

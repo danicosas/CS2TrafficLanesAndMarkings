@@ -125,6 +125,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             if (_resetAction != null) _resetAction.shouldBeEnabled = false;
         }
 
+        protected override void OnViewSwitched() => _nextSummaryTime = 0f;
+
         private void Deselect()
         {
             _selected = Entity.Null;
@@ -385,7 +387,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 for (int i = 0; i < nodes.Length; i++)
                 {
                     float distanceSq = math.distancesq(EntityManager.GetComponentData<Node>(nodes[i]).m_Position, cameraPosition);
-                    if (distanceSq <= maxDistanceSq) near.Add((distanceSq, nodes[i]));
+                    if (distanceSq <= maxDistanceSq && IsInView(EntityManager, nodes[i])) near.Add((distanceSq, nodes[i]));
                 }
             }
             near.Sort((a, b) => a.distanceSq.CompareTo(b.distanceSq));

@@ -11,7 +11,7 @@ using TrafficLanesMarkings.Utilities;
 namespace TrafficLanesMarkings.Systems.Tool
 {
     // Sideways offsets of anchor dots (MarkingPointOffset): Ctrl + mouse wheel on a hovered dot,
-    // or the number field the panel shows for the picked dot.
+    // the number field the panel shows for the picked dot, or dragging the dot (the Drag part).
     public partial class MarkingNodeToolSystem
     {
         // One wheel notch moves the dot this far; with Shift five times as far.
@@ -69,16 +69,24 @@ namespace TrafficLanesMarkings.Systems.Tool
             SetPointOffset(ep.edge, ep.gapIndex, current + step);
         }
 
-        /// <summary>The dot picked as the start of a line, for the panel's offset field.</summary>
+        /// <summary>The dot of the panel's offset field: the one picked as the start of a line,
+        /// or the one that is being dragged or was dragged last.</summary>
         public bool TryGetSourceDot(out MarkingEndpoint ep)
         {
             ep = default;
+            if (_state == MarkingToolState.NodeSelected && _shownEdge != Entity.Null)
+            {
+                int shown = _endpoints.FindIndex(e => e.edge == _shownEdge && e.gapIndex == _shownGap);
+                if (shown < 0) return false;
+                ep = _endpoints[shown];
+                return true;
+            }
             if (_state != MarkingToolState.SourceSelected || _sourceIdx < 0 || _sourceIdx >= _endpoints.Count) return false;
             ep = _endpoints[_sourceIdx];
             return true;
         }
 
-        /// <summary>Panel: sets the offset of the dot picked as the start of a line.</summary>
+        /// <summary>Panel: sets the offset of the dot in its field.</summary>
         public void SetSourceDotOffset(float offsetM)
         {
             if (!TryGetSourceDot(out var ep)) return;
@@ -102,18 +110,23 @@ namespace TrafficLanesMarkings.Systems.Tool
             for (int i = 0; i < offsets.Length; i++)
                 if (offsets[i].edge == edge && offsets[i].gapIndex == gapIndex) { found = i; break; }
             if (found >= 0 && offsets[found].offsetM == offsetM) return;
-            if (found >= 0) offsets.RemoveAt(found);
-            if (offsetM != 0f) offsets.Add(new MarkingPointOffset { edge = edge, gapIndex = gapIndex, offsetM = offsetM });
-            if (_selectedEdge != Entity.Null) MarkingEdgeLines.EnsureLayout(EntityManager, _selectedEdge);
-
-            if (EntityManager.HasComponent<MarkingTopologyState>(_selectedNode))
-                EntityManager.SetComponentData(_selectedNode, new MarkingTopologyState { linesHash = 0 });
-            if (EntityManager.HasComponent<MarkingAreaTopologyState>(_selectedNode))
-                EntityManager.SetComponentData(_selectedNode, new MarkingAreaTopologyState { combinedHash = 0 });
-            EntityManager.MarkUpdated(_selectedNode);
+            // An island on the dot can be refused; the dot then goes back.
+            bool moved = ChangeDrawing(() =>
+            {
+                var stored = EntityManager.GetBuffer<MarkingPointOffset>(_selectedNode);
+                if (found >= 0) stored.RemoveAt(found);
+                if (offsetM != 0f) stored.Add(new MarkingPointOffset { edge = edge, gapIndex = gapIndex, offsetM = offsetM });
+            }, () => SetPointOffset(edge, gapIndex, offsetM));
+            if (moved)
+            {
+                if (_selectedEdge != Entity.Null) MarkingEdgeLines.EnsureLayout(EntityManager, _selectedEdge);
+                MarkingTopologySystem.Invalidate(EntityManager, _selectedNode);
+                EntityManager.MarkUpdated(_selectedNode);
+            }
 
             _endpoints = MarkingEndpointExtractor.Extract(EntityManager, _selectedNode);
             RefreshIntersectionAnchors();
+            if (!moved) return;
             log.Debug($"tool: dot edge=#{edge.Index} gap={gapIndex} offset → {offsetM:0.00} m on node #{_selectedNode.Index}");
         }
 

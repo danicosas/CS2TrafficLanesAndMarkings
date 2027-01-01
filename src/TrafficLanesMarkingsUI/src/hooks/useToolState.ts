@@ -21,6 +21,7 @@ export interface SegmentVM {
 export interface LineVM {
   lineIndex: number;
   style: number;          // MarkingStyle enum value
+  look: string;           // colour, width and settings the player changed (useLineLooks.ts)
   // Curvature in integer percent: 0 is a straight chord, 50 the default arc (pull factor
   // 0.4), 100 the roundest (pull factor 0.8).
   curv: number;
@@ -42,6 +43,11 @@ export interface AreaVM {
   fillAngle: number;
   fillSpacing: number;
   fillLineStyle: number;
+  // A raised island (useIslands.ts): its IslandSurface, the others in metres.
+  islandSurface: number;
+  islandHeight: number;
+  kerbWidth: number;
+  cornerRadius: number;
 }
 
 // A named line template: a MarkingStyle value and a curvature in percent, as LineVM.curv.
@@ -49,11 +55,13 @@ export interface AreaVM {
 export interface LineTemplateVM {
   name: string;
   style: number;
+  look: string;           // as LineVM.look
   curv: number;
 }
 
 // A named fill template: the fill settings as AreaVM gives them. fillAngle, fillSpacing and
-// fillLineStyle count for stripes, grid and chevron only. Mirrors FillTemplateVM.
+// fillLineStyle count for stripes, grid and chevron only, the last four for a raised island.
+// Mirrors FillTemplateVM.
 export interface FillTemplateVM {
   name: string;
   styleId: number;
@@ -61,6 +69,10 @@ export interface FillTemplateVM {
   fillAngle: number;
   fillSpacing: number;
   fillLineStyle: number;
+  islandSurface: number;
+  islandHeight: number;
+  kerbWidth: number;
+  cornerRadius: number;
 }
 
 // Mirrors C# MarkingFillKind.
@@ -69,12 +81,14 @@ export const FILL_KIND = {
   Stripes: 1,
   Grid: 2,
   Chevron: 3,
+  Island: 4,
 } as const;
 
-// One road entering the selected junction, in the C# ConnectedEdge order.
+// One road with a painted crosswalk at the selected junction, in the C# ConnectedEdge order.
 export interface ApproachVM {
   approachIndex: number;
-  hideCrosswalk: boolean;
+  // CROSSWALK_GAME, CROSSWALK_NONE or a C# CrosswalkStyle value (components/crosswalkStyles.tsx).
+  crosswalk: number;
 }
 
 // One of the game's lines along the selected road, left to right. Mirrors RoadLineVM.
@@ -86,6 +100,9 @@ export interface RoadLineVM {
   // MarkingStyle value.
   hasTypeDefault: boolean;
   typeChoice: number;
+  // With a MarkingStyle in choice and in typeChoice, as LineVM.look.
+  look: string;
+  typeLook: string;
   // Something is painted along it now.
   painted: boolean;
 }
@@ -110,6 +127,7 @@ export const TOOL_STATE = {
   NodeSelected: 1,
   SourceSelected: 2,
   AreaSelecting: 3,
+  PlacingSymbol: 4,
 } as const;
 
 export interface ToolStateVM {
@@ -121,8 +139,11 @@ export interface ToolStateVM {
   areaVertexCount: number;
   // Fill style for the next area the user closes (cycled by U or set in the panel).
   currentAreaStyle: number;
+  // An IslandSurface when the next area closed becomes a raised island, otherwise -1.
+  currentIsland: number;
   selectedNodeIndex: number; // -1 when no node is selected
   currentStyle: number;    // style for the next line drawn
+  currentLook: string;     // and its look, as LineVM.look
   // Line the user clicked in the world (near its Bezier, not on a dot). lastClickedTick is
   // bumped on every click, even on the same line, and the panel expands the matching row
   // when it changes.
@@ -136,21 +157,24 @@ export interface ToolStateVM {
   // The selected node carries MarkingOverride{All}: its vanilla markings are hidden
   // regardless of user lines.
   vanillaHidden: boolean;
+  // The reset would clear something on the selected junction or road.
+  canResetMarkings: boolean;
   lines: LineVM[];
   areas: AreaVM[];
   // Markings from traffic rules: the junction's AUTO_MODE and the city-wide option.
   autoMode: number;
   autoGlobalOn: boolean;
   approaches: ApproachVM[];
+  // The crosswalk patterns that can be painted, in the order of the picker.
+  crosswalkStyles: number[];
   // The dot picked as the start of a line (SourceSelected) and its sideways offset.
   hasSourceDot: boolean;
   sourceDotOffsetM: number;
   // A selected road instead of a junction (-1 = none; selectedNodeIndex then holds the same
-  // edge, the owner of its lines and areas), the game's lines along it, whether anything is
-  // set on it, and the result of the last Shift+click along the stretch.
+  // edge, the owner of its lines and areas), the game's lines along it, and the result of
+  // the last Shift+click along the stretch.
   selectedEdgeIndex: number;
   roadLines: RoadLineVM[];
-  roadHasSettings: boolean;
   // The road type's default for these lines: a readable name of the type ("" for none),
   // whether lines follow a default of the city and one of a pack, and whether the road has
   // line settings that can be made the city's default.
@@ -206,23 +230,26 @@ const EMPTY: ToolStateVM = {
   toolState: 0,
   areaVertexCount: 0,
   currentAreaStyle: 0,
+  currentIsland: -1,
   selectedNodeIndex: -1,
   currentStyle: 0,
+  currentLook: "",
   lastClickedLine: -1,
   lastClickedTick: 0,
   hoveredLineInGame: -1,
   hoveredAreaInGame: -1,
   vanillaHidden: false,
+  canResetMarkings: false,
   lines: [],
   areas: [],
   autoMode: 0,
   autoGlobalOn: true,
   approaches: [],
+  crosswalkStyles: [],
   hasSourceDot: false,
   sourceDotOffsetM: 0,
   selectedEdgeIndex: -1,
   roadLines: [],
-  roadHasSettings: false,
   roadTypeName: "",
   typeDefaultCity: false,
   typeDefaultPack: false,
@@ -266,6 +293,7 @@ const normalizeToolState = (state: ToolStateVM | null | undefined): ToolStateVM 
         lines: Array.isArray(state.lines) ? state.lines : [],
         areas: Array.isArray(state.areas) ? state.areas : [],
         approaches: Array.isArray(state.approaches) ? state.approaches : [],
+        crosswalkStyles: Array.isArray(state.crosswalkStyles) ? state.crosswalkStyles : [],
         roadLines: Array.isArray(state.roadLines) ? state.roadLines : [],
         presets: Array.isArray(state.presets) ? state.presets : [],
         lineTemplates: Array.isArray(state.lineTemplates) ? state.lineTemplates : [],
@@ -372,9 +400,9 @@ export const cmdSetAutoMode = (mode: number) => {
   trigger(BINDING_GROUP, "SetAutoMode", mode);
 };
 
-// Hides or shows the game's crosswalk paint across one road of the selected junction.
-export const cmdToggleApproachCrosswalk = (approachIndex: number) => {
-  trigger(BINDING_GROUP, "ToggleApproachCrosswalk", approachIndex);
+// The crosswalk paint across one road of the selected junction; choice as ApproachVM.crosswalk.
+export const cmdSetApproachCrosswalk = (approachIndex: number, choice: number) => {
+  trigger(BINDING_GROUP, "SetApproachCrosswalk", approachIndex, choice);
 };
 
 // Approach row hovered in the panel; the overlay draws that road's edge. Pass -1 on leave.

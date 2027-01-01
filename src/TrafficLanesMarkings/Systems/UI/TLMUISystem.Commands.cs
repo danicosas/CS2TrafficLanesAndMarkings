@@ -77,6 +77,7 @@ namespace TrafficLanesMarkings.Systems.UI
             _uiHoveredAreaIndex = -1;
             _uiHoveredApproach = -1;
             _uiHoveredRoadLine = -1;
+            _uiHoveredSymbol = -1;
         }
 
         private void OnToggleSegment(int lineIndex, int segmentIndexPerLine)
@@ -146,7 +147,12 @@ namespace TrafficLanesMarkings.Systems.UI
 
             var ln = lines[lineIndex];
             ln.curvature = MarkingCurveBuilder.WithAmount(ln.curvature, math.saturate(percent / 100f) * MarkingCurveBuilder.kMaxPullFactor);
-            lines[lineIndex] = ln;
+            // The outline of an island can follow the line.
+            if (!_tool.ChangeDrawing(() =>
+            {
+                var drawn = EntityManager.GetBuffer<MarkingLine>(node);
+                drawn[lineIndex] = ln;
+            }, () => OnSetLineCurvature(lineIndex, percent))) return;
             EntityManager.MarkUpdated(node);
             log.Debug($"UI: set line#{lineIndex} curvature → {percent}% (pull={ln.curvature:0.###})");
         }
@@ -187,10 +193,14 @@ namespace TrafficLanesMarkings.Systems.UI
             if (!TryGetSelectedBuffer<MarkingLine>("DeleteLine", out var node, out var lines)
                 || !IsInRange(lines, lineIndex)) return;
 
-            lines.RemoveAt(lineIndex);
-            // Reindex rather than rebuild, so the other lines keep their segment overrides and
-            // area anchors follow the shifted indices.
-            MarkingTopologySystem.OnLineRemoved(EntityManager, node, lineIndex);
+            // The outline of an island can follow the line.
+            if (!_tool.ChangeDrawing(() =>
+            {
+                EntityManager.GetBuffer<MarkingLine>(node).RemoveAt(lineIndex);
+                // Reindex rather than rebuild, so the other lines keep their segment overrides and
+                // area anchors follow the shifted indices.
+                MarkingTopologySystem.OnLineRemoved(EntityManager, node, lineIndex);
+            }, () => OnDeleteLine(lineIndex))) return;
             _tool.OnLineDeleted(lineIndex);
             EntityManager.MarkUpdated(node);
             ClearUIHover();
@@ -286,7 +296,11 @@ namespace TrafficLanesMarkings.Systems.UI
 
             var area = areas[areaIndex];
             area.visible = !area.visible;
-            areas[areaIndex] = area;
+            if (!_tool.ChangeDrawing(() =>
+            {
+                var all = EntityManager.GetBuffer<MarkingArea>(node);
+                all[areaIndex] = area;
+            }, () => OnToggleAreaVisible(areaIndex))) return;
             log.Debug($"UI: area#{areaIndex} on node#{node.Index} → visible={area.visible}");
         }
 
@@ -303,7 +317,7 @@ namespace TrafficLanesMarkings.Systems.UI
             log.Debug($"UI: deleted area#{areaIndex} on node#{node.Index} ({areas.Length} remaining)");
         }
 
-        /// <summary>Removes every line, segment, area, dot offset, crosswalk paint setting and the
+        /// <summary>Removes every line, segment, area, dot offset, symbol, crosswalk setting and the
         /// vanilla override from the selected node, restoring the stock markings, and puts the
         /// junction back to the default, automatic. Buffers are cleared rather than removed:
         /// emission then sees empty sets and despawns all the mod's lanes and Area entities, and
@@ -312,6 +326,7 @@ namespace TrafficLanesMarkings.Systems.UI
         {
             if (_tool.SelectedEdge != Entity.Null)
             {
+                if (!CanResetMarkings(_tool.SelectedEdge)) return;
                 ResetMarkings(EntityManager, _tool.SelectedEdge);
                 MarkingEdgeLines.Reset(EntityManager, _tool.SelectedEdge);
                 // Moved dots are back in place; nothing half-picked or drawn outlives the lines.
@@ -320,13 +335,22 @@ namespace TrafficLanesMarkings.Systems.UI
                 log.Debug($"UI: full reset of road #{_tool.SelectedEdge.Index}");
                 return;
             }
-            if (!TryGetSelectedNode("ResetNode", out var node)) return;
+            if (!TryGetSelectedNode("ResetNode", out var node) || !CanResetMarkings(node)) return;
 
             ResetMarkings(EntityManager, node);
             _tool.RefreshSelection(node);
             ClearUIHover();
             log.Debug($"UI: full reset of node#{node.Index} — lines, areas and vanilla override cleared");
         }
+
+        /// <summary>Whether the reset would clear anything on the junction or road: what Copy takes,
+        /// a road's settings, or a junction's switch to manual. The panel shows its reset button by
+        /// this, and the reset does nothing without it.</summary>
+        private bool CanResetMarkings(Entity owner)
+            => owner != Entity.Null
+               && (MarkingClipboardUtils.CanCopy(EntityManager, owner)
+                   || MarkingEdgeLines.HasAny(EntityManager, owner)
+                   || GetAutoMode(owner) == MarkingAutoMode.Manual);
 
         /// <summary>The reset itself, for one node. Also used by the city-wide "reset all
         /// markings" (CityMaintenanceSystem).</summary>

@@ -57,6 +57,10 @@ namespace TrafficLanesMarkings.Systems.UI
                         fillAngle = (int)math.round(template.fillAngleDeg),
                         fillSpacing = template.fillSpacingM,
                         fillLineStyle = template.fillLineStyle,
+                        islandSurface = (int)template.islandSurface,
+                        islandHeight = template.islandHeightM,
+                        kerbWidth = template.kerbWidthM,
+                        cornerRadius = template.cornerRadiusM,
                     });
                 }
                 else
@@ -65,6 +69,7 @@ namespace TrafficLanesMarkings.Systems.UI
                     {
                         name = template.name,
                         style = template.style,
+                        look = LineLooks.ToText(template.look),
                         // Percent, as LineVM.curv.
                         curv = (int)math.round(math.saturate(template.curvature / MarkingCurveBuilder.kMaxPullFactor) * 100f),
                     });
@@ -79,7 +84,7 @@ namespace TrafficLanesMarkings.Systems.UI
             vm.templateSavedTick = _tool.TemplateSavedTick;
         }
 
-        /// <summary>"Save as template" on a line's row: the line's style and curvature.</summary>
+        /// <summary>"Save as template" on a line's row: the line's style, curvature and look.</summary>
         private void OnSaveLineTemplate(int lineIndex, string name)
         {
             if (!TryGetSelectedBuffer<MarkingLine>("SaveLineTemplate", out _, out var lines) || !IsInRange(lines, lineIndex)) return;
@@ -94,25 +99,31 @@ namespace TrafficLanesMarkings.Systems.UI
         }
 
         /// <summary>A template picked in a line's row: the line gets its style, as from the
-        /// row's style list (<see cref="OnSetLineStyle"/>), and its curvature.</summary>
+        /// row's style list (<see cref="OnSetLineStyle"/>), its curvature and its look.</summary>
         private void OnApplyLineTemplate(int lineIndex, string name)
         {
             MarkingTemplate template = _tool.FindTemplate(false, name);
             if (template == null) return;
             if (!TryGetSelectedBuffer<MarkingLine>("ApplyLineTemplate", out var node, out var lines) || !IsInRange(lines, lineIndex)) return;
 
-            // Restyles the line's parts, resets the topology hash and marks the node updated;
-            // the curvature then goes with the same rebuild.
-            OnSetLineStyle(lineIndex, template.style);
-            lines = EntityManager.GetBuffer<MarkingLine>(node);
-            var line = lines[lineIndex];
-            line.curvature = MarkingCurveBuilder.WithAmount(line.curvature, template.curvature);
-            lines[lineIndex] = line;
+            // The outline of an island can follow the line.
+            if (!_tool.ChangeDrawing(() =>
+            {
+                // Restyles the line's parts, resets the topology hash and marks the node updated;
+                // the curvature then goes with the same rebuild.
+                OnSetLineStyle(lineIndex, template.style);
+                var drawn = EntityManager.GetBuffer<MarkingLine>(node);
+                var line = drawn[lineIndex];
+                line.curvature = MarkingCurveBuilder.WithAmount(line.curvature, template.curvature);
+                line.look = template.look;
+                drawn[lineIndex] = line;
+            }, () => OnApplyLineTemplate(lineIndex, name))) return;
             log.Debug($"UI: line#{lineIndex} on node#{node.Index} from template '{template.name}' (curvature {template.curvature:0.###})");
         }
 
         /// <summary>A template picked in a fill's row: the fill gets its style and kind, and
-        /// for stripes, grid and chevron its line style, angle and spacing.</summary>
+        /// for stripes, grid and chevron its line style, angle and spacing, for a raised island its
+        /// settings.</summary>
         private void OnApplyFillTemplate(int areaIndex, string name)
         {
             MarkingTemplate template = _tool.FindTemplate(true, name);
@@ -127,6 +138,7 @@ namespace TrafficLanesMarkings.Systems.UI
                     a.fillAngleDeg = template.fillAngleDeg;
                     a.fillSpacingM = template.fillSpacingM;
                 }
+                if (template.IsIsland) a.SetIsland(template.islandSurface, template.islandHeightM, template.kerbWidthM, template.cornerRadiusM);
                 return a;
             });
         }

@@ -13,6 +13,8 @@ using TrafficLanesMarkings.Components;
 // own default speed, everything the game derives from it follows: district speed modifiers,
 // path-finding costs and the speed signs. With the Speed Limits feature switched off for the
 // city (m_TlmCity), every lane gets the prefab's speed.
+// Car lanes along a road get it through TlmEdgeSpeed, which makes a center turn lane slower
+// (CustomLaneSystem.TurnLane.cs).
 namespace TrafficLanesMarkings.Systems.Lanes
 {
 

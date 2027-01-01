@@ -148,7 +148,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         /// fill and moving a dot in this tool, and the panel's commands in TLMUISystem (line
         /// style, curvature and delete; a part's style and visibility; a fill's style,
         /// visibility, fill kind, angle, spacing, line style and delete; the vanilla markings
-        /// switch; a road's crosswalk paint; on a selected road the choice for one of the
+        /// switch; a road's crosswalk style; on a selected road the choice for one of the
         /// game's lines; reset). Selecting something else ends the link in
         /// SelectNode and ResetSelection, a new copy in CopyMarkings.</summary>
         private void WatchPasteLink()
@@ -174,8 +174,8 @@ namespace TrafficLanesMarkings.Systems.Tool
         }
 
         /// <summary>Copy button and hotkey: takes the selected junction's lines, fills, dot
-        /// offsets, its "hide the game's markings" switch and its roads' crosswalk paint
-        /// switches. From a selected road: its lines, fills, dot offsets, the whole-road
+        /// offsets, its "hide the game's markings" switch and its roads' crosswalk
+        /// styles. From a selected road: its lines, fills, dot offsets, the whole-road
         /// switch and the choice for each of the game's lines.</summary>
         public void CopyMarkings()
         {
@@ -272,7 +272,10 @@ namespace TrafficLanesMarkings.Systems.Tool
             DropUnfinished();
             _pasteArmedNode = Entity.Null;
             _pasteArmedPreset = null;
-            if (!MarkingClipboardUtils.Paste(EntityManager, _selectedNode, source, rotation, out var result)) return;
+            bool pasted = false;
+            MarkingClipboardUtils.PasteResult result = default;
+            if (!ChangeDrawing(() => pasted = MarkingClipboardUtils.Paste(EntityManager, _selectedNode, source, rotation, out result), () => ApplyClipboard(source, rotation))
+                || !pasted) return;
             if (result.drawn > 0) EnsureNodeSettings(_selectedNode);
 
             _pasteNode = _selectedNode;

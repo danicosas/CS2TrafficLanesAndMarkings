@@ -34,13 +34,20 @@ namespace TrafficLanesMarkings.Components
         public MarkingEdgeLineMode mode;
         // A MarkingStyle value, used when mode is Restyled.
         public int style;
+        // With it, the colour, width and settings of the style that the player changed.
+        public MarkingLineLook look;
         public uint signature;
 
         /// <summary>Two boundaries closer than this are the same line, in metres. Lanes are at
         /// least a metre wide.</summary>
         public const float kMatchM = 0.25f;
 
-        private const int kVersion = 1;
+        // 2: look.
+        private const int kVersion = 2;
+
+        /// <summary>Whether two entries paint the line the same way.</summary>
+        public static bool SamePaint(MarkingEdgeLineMode modeA, int styleA, MarkingLineLook lookA, MarkingEdgeLineMode modeB, int styleB, MarkingLineLook lookB)
+            => modeA == modeB && (modeA != MarkingEdgeLineMode.Restyled || (styleA == styleB && lookA.Equals(lookB)));
 
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
@@ -49,16 +56,19 @@ namespace TrafficLanesMarkings.Components
             writer.Write((byte)mode);
             writer.Write(style);
             writer.Write(signature);
+            look.Write(writer);
         }
 
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
         {
-            reader.Read(out int _);
+            reader.Read(out int version);
             reader.Read(out lateralM);
             reader.Read(out byte value);
             mode = (MarkingEdgeLineMode)value;
             reader.Read(out style);
             reader.Read(out signature);
+            look = default;
+            if (version >= 2) look.Read(reader);
         }
     }
 

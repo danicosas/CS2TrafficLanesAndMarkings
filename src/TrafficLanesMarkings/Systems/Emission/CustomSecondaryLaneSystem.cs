@@ -26,15 +26,31 @@ using UnityEngine.Scripting;
 // lookups are wired up next to the vanilla ones in __AssignHandles and OnUpdate):
 //   - Edges and nodes with MarkingOverride{HideAll=true}, and nodes with a non-empty MarkingLine
 //     buffer, skip lane generation. Old-lane removal still runs, so their vanilla markings disappear.
-//   - A crosswalk lane of an approach the player set to "hide crosswalk paint" (MarkingApproach on
-//     the node) hosts no markings. The parallel parking clones (ParkingLineCloneSystem) are not
-//     drawn on a road side whose parking is banned (ParkingBan), while the "Markings from traffic
-//     rules" option is on and Parking Restrictions is switched on for the city. UpdateLanesJob is
-//     partial for this; the checks are in CustomSecondaryLaneSystem.Tlm.cs.
+//   - The parallel parking clones (ParkingLineCloneSystem) are not drawn on a road side whose
+//     parking is banned (ParkingBan), while the "Markings from traffic rules" option is on and
+//     Parking Restrictions is switched on for the city. UpdateLanesJob is partial for this; the
+//     checks are in CustomSecondaryLaneSystem.Tlm.cs.
+//   - The markings of the automatic line options (EdgeLineCloneSystem, ParkingLineCloneSystem) are
+//     in the lists of the lanes for good. One whose option is off is passed over as if it were not
+//     there, one that is on is painted with the clone of the chosen style, and while the yellow
+//     left line is on the white edge lines are not mirrored, the game's highway one included
+//     (TlmAutoLines).
+//   - Of those, the edge line away from the curb, the yellow left line and the lines beside a
+//     center turn lane go through a junction only where the road itself goes on
+//     (TlmEndsAtJunction, at IL_17bf). The game's own edge line is painted there as before.
 //   - A line along an edge that the player hid or restyled (MarkingEdgeLine on the edge) is left
 //     out, or painted with the style's clone instead of the game's prefab (TlmEdgeLine, at IL_17bf).
 //     A line without a setting on the edge follows the default for the road type, city or pack
 //     (RoadTypeLineSystem's table, handed to the job in OnUpdate).
+//     Where the setting has a colour, a width or settings of the style, the lane gets them as a
+//     LinePaint (TlmSetPaint), and LinePaintSystem gives it the prefab that is drawn like that.
+//   - On a road that is wider or narrower than its type or leans to a side (Junction Shape) the
+//     sides of a lane are where they are on the road's surface, not at the fixed width of the lane
+//     and level with its middle. That goes for finding the lane beside it (TlmFitCorners), for a
+//     line beside a lane (TlmOnSurface) and for the ticks between parking spaces (TlmReach). Only
+//     while the city has a road end with values.
+//   - The junction lanes kept for emergency vehicles on a call (EmergencyLane) get no markings and
+//     cut none.
 //
 // The mod's own line sublanes also land in the node's SubLane buffer (SecondaryLaneReferencesSystem
 // adds them), so when a node with user lines is updated, RemoveUnusedOldLanes deletes them along
@@ -312,21 +328,16 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 		[ReadOnly]
 		public BufferLookup<MarkingLine> m_MarkingLines;
 
-		// TLM: crosswalk paint and parking lines, see CustomSecondaryLaneSystem.Tlm.cs.
-		[ReadOnly]
-		public BufferLookup<MarkingApproach> m_MarkingApproaches;
-
+		// TLM: parking lines, see CustomSecondaryLaneSystem.Tlm.cs.
 		[ReadOnly]
 		public ComponentLookup<ParkingBan> m_ParkingBans;
 
 		[ReadOnly]
-		public BufferLookup<ConnectedEdge> m_ConnectedEdges;
-
-		[ReadOnly]
-		public ComponentLookup<EdgeGeometry> m_EdgeGeometryData;
-
-		[ReadOnly]
 		public TlmParkingPrefabs m_TlmParkingPrefabs;
+
+		// TLM: the options for the automatic lines, see TlmAutoLines.
+		[ReadOnly]
+		public TlmAutoLines m_TlmAutoLines;
 
 		// TLM: the player's settings for lines along roads, see TlmEdgeLine.
 		[ReadOnly]
@@ -344,6 +355,24 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 		// TLM: the defaults per road type for those lines, see TlmEdgeLine.
 		[ReadOnly]
 		public RoadTypeLineTable m_TlmTypeLines;
+
+		// TLM: lines on roads of another width and on those that lean to a side, see TlmOnSurface.
+		[ReadOnly]
+		public ComponentLookup<EdgeGeometry> m_TlmEdgeGeometry;
+
+		[ReadOnly]
+		public BufferLookup<ConnectedEdge> m_TlmConnectedEdges;
+
+		[ReadOnly]
+		public bool m_TlmReshaped;
+
+		// TLM: junction lanes that do not show, see the header.
+		[ReadOnly]
+		public ComponentLookup<EmergencyLane> m_TlmEmergencyLanes;
+
+		// TLM: lanes of lines with a look of their own, see TlmSetPaint.
+		[ReadOnly]
+		public ComponentLookup<LinePaint> m_TlmLinePaints;
 
 		[ReadOnly]
 		public Entity m_DefaultTheme;
@@ -451,12 +480,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 				for (int j = 0; j < lanes.Length; j++)
 				{
 					Entity subLane = lanes[j].m_SubLane;
-					if (m_MasterLaneData.HasComponent(subLane) || m_SecondaryLaneData.HasComponent(subLane))
-					{
-						continue;
-					}
-					// TLM: no markings on a crosswalk whose paint the player hid.
-					if (isNode && TlmHideCrosswalk(owner, subLane))
+					if (m_MasterLaneData.HasComponent(subLane) || m_SecondaryLaneData.HasComponent(subLane) || m_TlmEmergencyLanes.HasComponent(subLane)) // TLM: the last one
 					{
 						continue;
 					}
@@ -464,7 +488,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 					Lane lane = m_LaneData[subLane];
 					PrefabRef prefabRef = m_PrefabRefData[subLane];
 					NetLaneData netLaneData = m_PrefabLaneData[prefabRef.m_Prefab];
-					if ((netLaneData.m_Flags & LaneFlags.Secondary) != 0 || !m_PrefabSecondaryLanes.TryGetBuffer(prefabRef.m_Prefab, out var bufferData) || bufferData.Length == 0)
+					if ((netLaneData.m_Flags & LaneFlags.Secondary) != 0 || !m_PrefabSecondaryLanes.TryGetBuffer(prefabRef.m_Prefab, out var bufferData) || bufferData.Length == 0 || m_TlmAutoLines.AllOff(bufferData)) // TLM: the last one
 					{
 						continue;
 					}
@@ -483,6 +507,8 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 					d.xz += MathUtils.Left(float8) * (width.x * 0.5f);
 					d2.xz += MathUtils.Right(float8) * (width.y * 0.5f);
 					a2.xz += MathUtils.Left(float7) * (width.y * 0.5f);
+					// TLM: on a road of another width, or one that leans, where the next lane begins.
+					TlmFitCorners(owner, curve.m_Bezier, ref a, ref a2, ref d, ref d2);
 					bool flag2 = false;
 					bool flag3 = !m_CullingInfoData.HasComponent(subLane) && m_LaneGeometryData.HasComponent(subLane);
 					for (int k = 0; k < bufferData.Length; k++)
@@ -538,11 +564,13 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 						{
 							continue;
 						}
-						// TLM: no parallel parking end ticks on a banned side.
-						if (TlmSkipParking(owner, subLane, secondaryNetLane.m_Lane))
+						// TLM: no parallel parking end ticks on a banned side, or with the option off; else
+						// in the chosen style.
+						if (TlmSkipParking(owner, subLane, secondaryNetLane.m_Lane) || m_TlmAutoLines.IsOff(secondaryNetLane.m_Lane))
 						{
 							continue;
 						}
+						secondaryNetLane.m_Lane = TlmAutoPaint(secondaryNetLane.m_Lane);
 						bool flag4 = false;
 						bool2 x2 = new bool2(math.any(x.xy), math.any(x.zw));
 						if ((secondaryNetLane.m_Flags & SecondaryNetLaneFlags.RequireStop) != 0)
@@ -633,7 +661,9 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 									if (MathUtils.TryNormalize(ref value, newLength))
 									{
 										float3 float11 = MathUtils.Position(curve.m_Bezier, t);
-										AddCrossingLane(laneBuffer, secondaryNetLane.m_Lane, float11 - new float3(value.x, 0f, value.y), float11 + new float3(value.x, 0f, value.y), math.normalizesafe(xz), flag4, flag3);
+										// TLM: vanilla has new float3(value.x, 0f, value.y).
+										float3 __reach = TlmReach(owner, edgeGeometry, float11, value);
+										AddCrossingLane(laneBuffer, secondaryNetLane.m_Lane, float11 - __reach, float11 + __reach, math.normalizesafe(xz), flag4, flag3);
 									}
 								}
 								continue;
@@ -860,16 +890,18 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 					SecondaryNetLaneFlags secondaryNetLaneFlags5 = (secondaryNetLaneFlags3 ^ (SecondaryNetLaneFlags.Left | SecondaryNetLaneFlags.Right)) | SecondaryNetLaneFlags.CanFlipSides;
 					SecondaryNetLaneFlags secondaryNetLaneFlags6 = (secondaryNetLaneFlags4 ^ (SecondaryNetLaneFlags.Left | SecondaryNetLaneFlags.Right)) | SecondaryNetLaneFlags.CanFlipSides;
 					bool __tlmRestyledHere = false; // TLM: see TlmEdgeLine
+					LinePaint __tlmPaint = default; // TLM: the same
 					for (int num10 = 0; num10 < dynamicBuffer.Length; num10++)
 					{
 						SecondaryNetLane secondaryNetLane2 = dynamicBuffer[num10];
+						m_TlmAutoLines.KeepToSide(ref secondaryNetLane2); // TLM
 						bool2 bool6 = new bool2((secondaryNetLane2.m_Flags & secondaryNetLaneFlags3) == secondaryNetLaneFlags3, (secondaryNetLane2.m_Flags & secondaryNetLaneFlags5) == secondaryNetLaneFlags5);
 						if ((((secondaryNetLane2.m_Flags & secondaryNetLaneFlags) != 0) | !math.any(bool6)) || !CheckRequirements(ref laneBuffer, secondaryNetLane2.m_Lane))
 						{
 							continue;
 						}
-						// TLM: no parallel parking line along a banned side.
-						if (TlmSkipParking(owner, laneCorner.m_Lane, secondaryNetLane2.m_Lane) || TlmSkipParking(owner, laneCorner2.m_Lane, secondaryNetLane2.m_Lane))
+						// TLM: no parallel parking line along a banned side, and no line whose option is off.
+						if (TlmSkipParking(owner, laneCorner.m_Lane, secondaryNetLane2.m_Lane) || TlmSkipParking(owner, laneCorner2.m_Lane, secondaryNetLane2.m_Lane) || m_TlmAutoLines.IsOff(secondaryNetLane2.m_Lane))
 						{
 							continue;
 						}
@@ -887,6 +919,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 							while (num11 < dynamicBuffer2.Length)
 							{
 								SecondaryNetLane secondaryNetLane3 = dynamicBuffer2[num11];
+								m_TlmAutoLines.KeepToSide(ref secondaryNetLane3); // TLM
 								bool7 = new bool2((secondaryNetLane3.m_Flags & secondaryNetLaneFlags4) == secondaryNetLaneFlags4, (secondaryNetLane3.m_Flags & secondaryNetLaneFlags6) == secondaryNetLaneFlags6);
 								if (!(((secondaryNetLane3.m_Flags & secondaryNetLaneFlags2) == 0) & math.any(bool6 & bool7) & (secondaryNetLane2.m_Lane == secondaryNetLane3.m_Lane)))
 								{
@@ -899,23 +932,30 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 						}
 						goto IL_17bf;
 						IL_17bf:
-						// TLM: the player's setting for this line of a road: left out, or another style.
-						if (!isNode && TlmEdgeLine(owner, laneCorner.m_Lane, laneCorner.m_Inverted, laneCorner2.m_Lane, laneCorner2.m_Inverted, ref secondaryNetLane2.m_Lane, ref __tlmRestyledHere))
+						// TLM: no automatic line of a road that runs on into a junction.
+						if (isNode && TlmEndsAtJunction(lanes, secondaryNetLane2.m_Lane, laneCorner.m_Lane, laneCorner.m_Inverted, laneCorner2.m_Lane, laneCorner2.m_Inverted))
+						{
+							continue;
+						}
+						// TLM: an automatic line in the chosen style; then the player's setting for this line
+						// of a road: left out, or another style.
+						secondaryNetLane2.m_Lane = TlmAutoPaint(secondaryNetLane2.m_Lane);
+						if (!isNode && TlmEdgeLine(owner, laneCorner.m_Lane, laneCorner.m_Inverted, laneCorner2.m_Lane, laneCorner2.m_Inverted, ref secondaryNetLane2.m_Lane, ref __tlmRestyledHere, ref __tlmPaint))
 						{
 							continue;
 						}
 						flag13 ^= m_LeftHandTraffic;
 						if ((secondaryNetLane2.m_Flags & SecondaryNetLaneFlags.DuplicateSides) != 0)
 						{
-							CreateSecondaryLane(chunkIndex, ref laneIndex, owner, Entity.Null, laneCorner.m_Lane, secondaryNetLane2.m_Lane, lanes, laneBuffer, 0f, laneCorner.m_Width, MathUtils.Left(float5), MathUtils.Left(float6), flag12, isNode, invertLeft: false, !laneCorner.m_Inverted, mergeStart: false, mergeEnd: false, mergeLeft: false, flag, ownerTemp);
+							CreateSecondaryLane(chunkIndex, ref laneIndex, owner, Entity.Null, laneCorner.m_Lane, secondaryNetLane2.m_Lane, lanes, laneBuffer, 0f, laneCorner.m_Width, MathUtils.Left(float5), MathUtils.Left(float6), flag12, isNode, invertLeft: false, !laneCorner.m_Inverted, mergeStart: false, mergeEnd: false, mergeLeft: false, flag, ownerTemp, __tlmPaint);
 						}
 						else if (laneCorner.m_Inverted ^ flag13)
 						{
-							CreateSecondaryLane(chunkIndex, ref laneIndex, owner, laneCorner2.m_Lane, laneCorner.m_Lane, secondaryNetLane2.m_Lane, lanes, laneBuffer, laneCorner2.m_Width, laneCorner.m_Width, MathUtils.Left(float5), MathUtils.Left(float6), flag12, isNode, flag5 ^ flag13, flag13, flag7, flag6, flag11 ^ flag13, flag, ownerTemp);
+							CreateSecondaryLane(chunkIndex, ref laneIndex, owner, laneCorner2.m_Lane, laneCorner.m_Lane, secondaryNetLane2.m_Lane, lanes, laneBuffer, laneCorner2.m_Width, laneCorner.m_Width, MathUtils.Left(float5), MathUtils.Left(float6), flag12, isNode, flag5 ^ flag13, flag13, flag7, flag6, flag11 ^ flag13, flag, ownerTemp, __tlmPaint);
 						}
 						else
 						{
-							CreateSecondaryLane(chunkIndex, ref laneIndex, owner, laneCorner.m_Lane, laneCorner2.m_Lane, secondaryNetLane2.m_Lane, lanes, laneBuffer, laneCorner.m_Width, laneCorner2.m_Width, MathUtils.Left(float5), MathUtils.Left(float6), flag12, isNode, flag13, flag5 ^ flag13, flag6, flag7, flag11 ^ flag13, flag, ownerTemp);
+							CreateSecondaryLane(chunkIndex, ref laneIndex, owner, laneCorner.m_Lane, laneCorner2.m_Lane, secondaryNetLane2.m_Lane, lanes, laneBuffer, laneCorner.m_Width, laneCorner2.m_Width, MathUtils.Left(float5), MathUtils.Left(float6), flag12, isNode, flag13, flag5 ^ flag13, flag6, flag7, flag11 ^ flag13, flag, ownerTemp, __tlmPaint);
 						}
 						continue;
 						IL_1790:
@@ -1122,7 +1162,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			reference.Add(in value);
 		}
 
-		private void CreateSecondaryLane(int jobIndex, ref int laneIndex, Entity owner, Entity leftLane, Entity rightLane, Entity prefab, DynamicBuffer<SubLane> lanes, LaneBuffer laneBuffer, float2 leftWidth, float2 rightWidth, float2 startTangent, float2 endTangent, bool isHidden, bool isNode, bool invertLeft, bool invertRight, bool mergeStart, bool mergeEnd, bool mergeLeft, bool isTemp, Temp ownerTemp)
+		private void CreateSecondaryLane(int jobIndex, ref int laneIndex, Entity owner, Entity leftLane, Entity rightLane, Entity prefab, DynamicBuffer<SubLane> lanes, LaneBuffer laneBuffer, float2 leftWidth, float2 rightWidth, float2 startTangent, float2 endTangent, bool isHidden, bool isNode, bool invertLeft, bool invertRight, bool mergeStart, bool mergeEnd, bool mergeLeft, bool isTemp, Temp ownerTemp, LinePaint paint) // TLM: the last one, see TlmEdgeLine
 		{
 			SecondaryLaneData secondaryLaneData = m_PrefabSecondaryLaneData[prefab];
 			NetLaneGeometryData netLaneGeometryData = default(NetLaneGeometryData);
@@ -1163,6 +1203,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 				if (mergeStart || mergeEnd)
 				{
 					Bezier4x3 curve4 = ((!mergeLeft) ? NetUtils.OffsetCurveLeftSmooth(curve2.m_Bezier, leftWidth * -0.5f - secondaryLaneData.m_CutOffset) : NetUtils.OffsetCurveLeftSmooth(curve3.m_Bezier, rightWidth * 0.5f - secondaryLaneData.m_CutOffset));
+					TlmOnSurface(owner, mergeLeft ? curve3.m_Bezier : curve2.m_Bezier, ref curve4); // TLM
 					if (!ValidateCurve(curve4))
 					{
 						return;
@@ -1227,6 +1268,11 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			if (secondaryLaneData.m_PositionOffset.x != secondaryLaneData.m_CutOffset)
 			{
 				curve = NetUtils.OffsetCurveLeftSmooth(curve, secondaryLaneData.m_CutOffset - secondaryLaneData.m_PositionOffset.x);
+			}
+			// TLM: a line beside one lane lies at the side of it, on the road's surface.
+			if (leftLane == Entity.Null || rightLane == Entity.Null)
+			{
+				TlmOnSurface(owner, (leftLane != Entity.Null) ? curve2.m_Bezier : curve3.m_Bezier, ref curve);
 			}
 			if (secondaryLaneData.m_PositionOffset.y != 0f)
 			{
@@ -1306,13 +1352,13 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 										float2 hangingDistances = MathUtils.Position(curve5, t3);
 										curve6.m_Bezier = NetUtils.StraightCurve(MathUtils.Position(curve2.m_Bezier, t3), MathUtils.Position(curve3.m_Bezier, t3));
 										curve6.m_Length = math.distance(curve6.m_Bezier.a, curve6.m_Bezier.d);
-										CreateSecondaryLane(jobIndex, ref laneIndex, owner, prefab, laneBuffer, curve6, startTangent, endTangent, hangingDistances, isHidden, isTemp, ownerTemp);
+										CreateSecondaryLane(jobIndex, ref laneIndex, owner, prefab, laneBuffer, curve6, startTangent, endTangent, hangingDistances, isHidden, isTemp, ownerTemp, paint);
 									}
 								}
 								else
 								{
 									float2 hangingDistances2 = math.lerp(new float2(curve5.a.x, curve5.d.x), new float2(curve5.a.y, curve5.d.y), 0.5f);
-									CreateSecondaryLane(jobIndex, ref laneIndex, owner, prefab, laneBuffer, curve6, startTangent, endTangent, hangingDistances2, isHidden, isTemp, ownerTemp);
+									CreateSecondaryLane(jobIndex, ref laneIndex, owner, prefab, laneBuffer, curve6, startTangent, endTangent, hangingDistances2, isHidden, isTemp, ownerTemp, paint);
 								}
 							}
 						}
@@ -1375,13 +1421,13 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 					float2 hangingDistances3 = MathUtils.Position(curve5, t6);
 					curve7.m_Bezier = NetUtils.StraightCurve(MathUtils.Position(curve2.m_Bezier, t6), MathUtils.Position(curve3.m_Bezier, t6));
 					curve7.m_Length = math.distance(curve7.m_Bezier.a, curve7.m_Bezier.d);
-					CreateSecondaryLane(jobIndex, ref laneIndex, owner, prefab, laneBuffer, curve7, startTangent, endTangent, hangingDistances3, isHidden, isTemp, ownerTemp);
+					CreateSecondaryLane(jobIndex, ref laneIndex, owner, prefab, laneBuffer, curve7, startTangent, endTangent, hangingDistances3, isHidden, isTemp, ownerTemp, paint);
 				}
 			}
 			else
 			{
 				float2 hangingDistances4 = math.lerp(new float2(curve5.a.x, curve5.d.x), new float2(curve5.a.y, curve5.d.y), 0.5f);
-				CreateSecondaryLane(jobIndex, ref laneIndex, owner, prefab, laneBuffer, curve7, startTangent, endTangent, hangingDistances4, isHidden, isTemp, ownerTemp);
+				CreateSecondaryLane(jobIndex, ref laneIndex, owner, prefab, laneBuffer, curve7, startTangent, endTangent, hangingDistances4, isHidden, isTemp, ownerTemp, paint);
 			}
 		}
 
@@ -1417,7 +1463,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			return false;
 		}
 
-		private void CreateSecondaryLane(int jobIndex, ref int laneIndex, Entity owner, Entity prefab, LaneBuffer laneBuffer, Curve curveData, float2 startTangent, float2 endTangent, float2 hangingDistances, bool isHidden, bool isTemp, Temp ownerTemp)
+		private void CreateSecondaryLane(int jobIndex, ref int laneIndex, Entity owner, Entity prefab, LaneBuffer laneBuffer, Curve curveData, float2 startTangent, float2 endTangent, float2 hangingDistances, bool isHidden, bool isTemp, Temp ownerTemp, LinePaint paint = default) // TLM: the last one, see TlmEdgeLine
 		{
 			PrefabRef component = new PrefabRef(prefab);
 			SecondaryLaneData secondaryLaneData = m_PrefabSecondaryLaneData[prefab];
@@ -1436,6 +1482,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 				curveData.m_Length -= curveData.m_Length * math.csum(x2);
 				curveData.m_Bezier = MathUtils.Cut(curveData.m_Bezier, new float2(x2.x, 1f - x2.y));
 			}
+			TlmEndStrokes(jobIndex, ref laneIndex, owner, laneBuffer, curveData, startTangent, endTangent, isHidden, isTemp, ownerTemp, paint); // TLM
 			Owner component2 = new Owner
 			{
 				m_Owner = owner
@@ -1474,6 +1521,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			{
 				laneBuffer.m_OldLanes.Remove(laneKey);
 				m_CommandBuffer.SetComponent(jobIndex, item, curveData);
+				TlmSetPaint(jobIndex, item, isTemp, isNew: false, paint); // TLM
 				if (flag)
 				{
 					m_CommandBuffer.AddComponent(jobIndex, item, component4);
@@ -1507,6 +1555,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			m_CommandBuffer.SetComponent(jobIndex, e, curveData);
 			m_CommandBuffer.AddComponent(jobIndex, e, component2);
 			m_CommandBuffer.AddComponent(jobIndex, e, component3);
+			TlmSetPaint(jobIndex, e, isTemp, isNew: true, paint); // TLM
 			if (flag)
 			{
 				m_CommandBuffer.SetComponent(jobIndex, e, component4);
@@ -1605,7 +1654,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			for (int i = 0; i < dynamicBuffer.Length; i++)
 			{
 				LaneOverlap laneOverlap = dynamicBuffer[i];
-				if (((uint)laneOverlap.m_Flags & (uint)((isRight != invert) ? 4 : 8)) == 0 || laneOverlap.m_Other == ignore)
+				if (((uint)laneOverlap.m_Flags & (uint)((isRight != invert) ? 4 : 8)) == 0 || laneOverlap.m_Other == ignore || m_TlmEmergencyLanes.HasComponent(laneOverlap.m_Other)) // TLM: the last one
 				{
 					continue;
 				}
@@ -1937,16 +1986,7 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 		public BufferLookup<MarkingLine> __TrafficLanesMarkings_MarkingLine_RO_BufferLookup;
 
 		[ReadOnly]
-		public BufferLookup<MarkingApproach> __TrafficLanesMarkings_MarkingApproach_RO_BufferLookup;
-
-		[ReadOnly]
 		public ComponentLookup<ParkingBan> __TrafficLanesMarkings_ParkingBan_RO_ComponentLookup;
-
-		[ReadOnly]
-		public BufferLookup<ConnectedEdge> __Game_Net_ConnectedEdge_RO_BufferLookup;
-
-		[ReadOnly]
-		public ComponentLookup<EdgeGeometry> __Game_Net_EdgeGeometry_RO_ComponentLookup;
 
 		[ReadOnly]
 		public BufferLookup<MarkingEdgeLine> __TrafficLanesMarkings_MarkingEdgeLine_RO_BufferLookup;
@@ -1956,6 +1996,18 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 
 		[ReadOnly]
 		public BufferLookup<NetCompositionLane> __Game_Prefabs_NetCompositionLane_RO_BufferLookup;
+
+		[ReadOnly] // TLM
+		public ComponentLookup<EdgeGeometry> __Game_Net_EdgeGeometry_RO_ComponentLookup;
+
+		[ReadOnly] // TLM
+		public BufferLookup<ConnectedEdge> __Game_Net_ConnectedEdge_RO_BufferLookup;
+
+		[ReadOnly] // TLM
+		public ComponentLookup<EmergencyLane> __TrafficLanesMarkings_EmergencyLane_RO_ComponentLookup;
+
+		[ReadOnly] // TLM
+		public ComponentLookup<LinePaint> __TrafficLanesMarkings_LinePaint_RO_ComponentLookup;
 
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public void __AssignHandles(ref SystemState state)
@@ -1998,13 +2050,14 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			__Game_Prefabs_ObjectRequirementElement_RO_BufferLookup = state.GetBufferLookup<ObjectRequirementElement>(isReadOnly: true);
 			__TrafficLanesMarkings_MarkingOverride_RO_ComponentLookup = state.GetComponentLookup<MarkingOverride>(isReadOnly: true);
 			__TrafficLanesMarkings_MarkingLine_RO_BufferLookup = state.GetBufferLookup<MarkingLine>(isReadOnly: true);
-			__TrafficLanesMarkings_MarkingApproach_RO_BufferLookup = state.GetBufferLookup<MarkingApproach>(isReadOnly: true);
 			__TrafficLanesMarkings_ParkingBan_RO_ComponentLookup = state.GetComponentLookup<ParkingBan>(isReadOnly: true);
-			__Game_Net_ConnectedEdge_RO_BufferLookup = state.GetBufferLookup<ConnectedEdge>(isReadOnly: true);
-			__Game_Net_EdgeGeometry_RO_ComponentLookup = state.GetComponentLookup<EdgeGeometry>(isReadOnly: true);
 			__TrafficLanesMarkings_MarkingEdgeLine_RO_BufferLookup = state.GetBufferLookup<MarkingEdgeLine>(isReadOnly: true);
 			__Game_Net_Composition_RO_ComponentLookup = state.GetComponentLookup<Composition>(isReadOnly: true);
 			__Game_Prefabs_NetCompositionLane_RO_BufferLookup = state.GetBufferLookup<NetCompositionLane>(isReadOnly: true);
+			__Game_Net_EdgeGeometry_RO_ComponentLookup = state.GetComponentLookup<EdgeGeometry>(isReadOnly: true); // TLM
+			__Game_Net_ConnectedEdge_RO_BufferLookup = state.GetBufferLookup<ConnectedEdge>(isReadOnly: true); // TLM
+			__TrafficLanesMarkings_EmergencyLane_RO_ComponentLookup = state.GetComponentLookup<EmergencyLane>(isReadOnly: true); // TLM
+			__TrafficLanesMarkings_LinePaint_RO_ComponentLookup = state.GetComponentLookup<LinePaint>(isReadOnly: true); // TLM
 		}
 	}
 
@@ -2101,16 +2154,19 @@ public partial class CustomSecondaryLaneSystem : GameSystemBase
 			m_LaneRequirements = __TypeHandle.__Game_Prefabs_ObjectRequirementElement_RO_BufferLookup,
 			m_MarkingOverrideData = __TypeHandle.__TrafficLanesMarkings_MarkingOverride_RO_ComponentLookup,
 			m_MarkingLines = __TypeHandle.__TrafficLanesMarkings_MarkingLine_RO_BufferLookup,
-			m_MarkingApproaches = __TypeHandle.__TrafficLanesMarkings_MarkingApproach_RO_BufferLookup,
 			m_ParkingBans = __TypeHandle.__TrafficLanesMarkings_ParkingBan_RO_ComponentLookup,
-			m_ConnectedEdges = __TypeHandle.__Game_Net_ConnectedEdge_RO_BufferLookup,
-			m_EdgeGeometryData = __TypeHandle.__Game_Net_EdgeGeometry_RO_ComponentLookup,
 			m_TlmParkingPrefabs = TlmParkingPrefabs.Get(m_TlmParkingLineCloneSystem),
+			m_TlmAutoLines = TlmGetAutoLines(),
 			m_TlmEdgeLines = __TypeHandle.__TrafficLanesMarkings_MarkingEdgeLine_RO_BufferLookup,
 			m_TlmCompositionData = __TypeHandle.__Game_Net_Composition_RO_ComponentLookup,
 			m_TlmCompositionLanes = __TypeHandle.__Game_Prefabs_NetCompositionLane_RO_BufferLookup,
 			m_TlmLineStyles = TlmGetLineStyles(),
 			m_TlmTypeLines = TlmGetTypeLines(),
+			m_TlmEdgeGeometry = __TypeHandle.__Game_Net_EdgeGeometry_RO_ComponentLookup,
+			m_TlmConnectedEdges = __TypeHandle.__Game_Net_ConnectedEdge_RO_BufferLookup,
+			m_TlmReshaped = TlmHasReshapedRoads(),
+			m_TlmEmergencyLanes = __TypeHandle.__TrafficLanesMarkings_EmergencyLane_RO_ComponentLookup,
+			m_TlmLinePaints = __TypeHandle.__TrafficLanesMarkings_LinePaint_RO_ComponentLookup,
 			m_DefaultTheme = m_CityConfigurationSystem.defaultTheme,
 			m_LeftHandTraffic = m_CityConfigurationSystem.leftHandTraffic,
 			m_AppliedTypes = m_AppliedTypes,

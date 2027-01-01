@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Manual/Timed Traffic Lights: the buses in the bus lanes of this road have lights of their own. Blue rim, bus and light. -->
+  <circle cx="24" cy="24" r="21.5" fill="#141a24" fill-opacity="0.92" stroke="#4aa3e9" stroke-width="3"/>
+  <g opacity="1">
+    <rect x="9" y="13" width="20" height="17" rx="3" fill="#ffffff"/>
+    <rect x="11.5" y="16" width="15" height="5.5" rx="1" fill="#141a24"/>
+    <circle cx="14" cy="30.5" r="2.6" fill="#ffffff" stroke="#141a24" stroke-width="1.5"/>
+    <circle cx="24" cy="30.5" r="2.6" fill="#ffffff" stroke="#141a24" stroke-width="1.5"/>
+  </g>
+  <rect x="30.5" y="14" width="9" height="20" rx="3" fill="#141a24" stroke="#4aa3e9" stroke-width="2"/>
+  <circle cx="35" cy="19.5" r="2.4" fill="#e95f4a"/>
+  <circle cx="35" cy="28.5" r="2.4" fill="#5fd068"/>
+</svg>

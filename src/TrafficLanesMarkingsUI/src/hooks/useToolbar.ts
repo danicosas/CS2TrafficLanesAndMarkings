@@ -9,6 +9,8 @@ import { BINDING_GROUP } from "../bindingGroup";
 export interface ToolButtonVM {
   key: string;      // TLMToolSystemBase.ToolKey
   active: boolean;
+  canPersist: boolean; // what the player changed with it can stay on the map (PersistentOverlays)
+  persistent: boolean; // and it does, while the tool box is open
 }
 
 // One entry per TLM tool the player can use now, in toolbar order: a tool whose feature is
@@ -22,12 +24,13 @@ export interface ToolbarVM {
 }
 
 // Saved rectangle of the tool box in UI pixels. x = -1: never moved, use the default spot.
-// w and h 0: fit the content.
+// w and h 0: fit the content. scale: the interface scale it was placed at, in percent.
 export interface ToolboxLayoutVM {
   x: number;
   y: number;
   w: number;
   h: number;
+  scale: number;
 }
 
 // What the hints panel shows (ToolHintVM, TLMUISystem.Overlay.cs): the active tool's key,
@@ -37,14 +40,19 @@ export interface ToolHintVM {
   tool: string;
   hint: string;
   message: string;
+  underground: boolean;   // the tool has the underground view on
+  undergroundKey: string; // the key that switches it, as the player reads it; "" for none
 }
 
 // Settings the UI reads (UiOptionsVM): whether the hints panel is shown, whether the tool
-// box is locked in place, and the opacity of the world icons in (0, 1].
+// box is locked in place, the opacity of the world icons in (0, 1], and for TLM's windows
+// (styles/interfaceStyle.tsx) the opacity while the pointer is elsewhere and the scale.
 export interface UiOptionsVM {
   hintsVisible: boolean;
   toolboxLocked: boolean;
   overlayOpacity: number;
+  windowOpacity: number;
+  interfaceScale: number;
 }
 
 // kToolKey of each C# tool system.
@@ -61,11 +69,21 @@ export const MANUAL_TRAFFIC_LIGHTS_TOOL_KEY = "manualTrafficLights";
 export const TIMED_TRAFFIC_LIGHTS_TOOL_KEY = "timedTrafficLights";
 export const ADJUST_ROADS_TOOL_KEY = "adjustRoads";
 export const EDIT_NETWORK_TOOL_KEY = "editNetwork";
+export const JUNCTION_SHAPE_TOOL_KEY = "junctionShape";
+export const ROAD_DRESSING_TOOL_KEY = "roadDressing";
+export const ROUNDABOUT_TOOL_KEY = "roundabout";
+export const TRAIN_SIGNALS_TOOL_KEY = "trainSignals";
 
 const EMPTY: ToolbarVM = { tools: [], toolboxTick: 0 };
-const DEFAULT_LAYOUT: ToolboxLayoutVM = { x: -1, y: -1, w: 0, h: 0 };
-const NO_HINT: ToolHintVM = { tool: "", hint: "", message: "" };
-export const DEFAULT_UI_OPTIONS: UiOptionsVM = { hintsVisible: true, toolboxLocked: false, overlayOpacity: 1 };
+const DEFAULT_LAYOUT: ToolboxLayoutVM = { x: -1, y: -1, w: 0, h: 0, scale: 100 };
+const NO_HINT: ToolHintVM = { tool: "", hint: "", message: "", underground: false, undergroundKey: "" };
+export const DEFAULT_UI_OPTIONS: UiOptionsVM = {
+  hintsVisible: true,
+  toolboxLocked: false,
+  overlayOpacity: 1,
+  windowOpacity: 1,
+  interfaceScale: 1,
+};
 
 const TOOLBAR_BINDING = bindValue<ToolbarVM>(BINDING_GROUP, "GetToolbar", EMPTY);
 const LAYOUT_BINDING = bindValue<ToolboxLayoutVM>(BINDING_GROUP, "GetToolboxLayout", DEFAULT_LAYOUT);
@@ -157,7 +175,12 @@ export interface CityFeatureVM {
   key: string;      // ToolKey of the feature's tool
   on: boolean;
   locked: boolean;  // the tool is not running this session, whatever the switch says
+  reason: LockReason;
 }
+
+// Why a feature or policy is locked: this mod does not build the lanes, or plan the routes, it
+// needs. Empty: another reason, or not locked.
+export type LockReason = "" | "lanes" | "routes";
 
 // PolicyKind in C# (Systems/City/CityPolicies.cs).
 export const POLICY_SWITCH = 0;
@@ -173,6 +196,8 @@ export interface CityPolicyVM {
   max: number;
   step: number;
   choices: string[];  // option names of a choice, in value order
+  locked: boolean;    // what it acts through is not running this session
+  reason: LockReason;
 }
 
 // What the last maintenance action did. action is one of MAINTENANCE_ACTIONS, or empty.
@@ -181,6 +206,8 @@ export interface CityResultVM {
   ok: boolean;
   a: number;
   b: number;
+  closedWays: number;  // markings import: ways raised islands close
+  openWays: number;    // and lanes whose only way on stays open over one
   detail: string;  // a file path, or an error text
   error: string;   // for a failure: "noFile", "io", "format" or "markingsFormat"
   serial: number;
@@ -201,6 +228,8 @@ export interface CityWindowVM {
   result: CityResultVM;
   filePath: string;    // where Export writes and Import reads
   markingsFilePath: string;  // the same for Export markings and Import markings
+  lanesBy: string;     // the mod that builds the lanes instead of this one; empty for the game
+  routesBy: string;    // the same for the routes
 }
 
 // Keys of the maintenance actions (kMaintenanceKeys in TLMUISystem.City.cs).
@@ -216,7 +245,7 @@ export const MAINTENANCE_ACTIONS = [
 ] as const;
 export type MaintenanceAction = (typeof MAINTENANCE_ACTIONS)[number];
 
-const NO_RESULT: CityResultVM = { action: "", ok: false, a: 0, b: 0, detail: "", error: "", serial: 0 };
+const NO_RESULT: CityResultVM = { action: "", ok: false, a: 0, b: 0, closedWays: 0, openWays: 0, detail: "", error: "", serial: 0 };
 const NO_CITY: CityWindowVM = {
   available: false,
   features: [],
@@ -225,6 +254,8 @@ const NO_CITY: CityWindowVM = {
   result: NO_RESULT,
   filePath: "",
   markingsFilePath: "",
+  lanesBy: "",
+  routesBy: "",
 };
 const CITY_BINDING = bindValue<CityWindowVM>(BINDING_GROUP, "GetCityWindow", NO_CITY);
 
@@ -243,6 +274,16 @@ const NO_TYPE_DEFAULTS: CityTypeDefaultsVM = { types: 0, skipped: 0 };
 const CITY_TYPE_DEFAULTS_BINDING = bindValue<CityTypeDefaultsVM>(BINDING_GROUP, "GetCityTypeDefaults", NO_TYPE_DEFAULTS);
 
 export const useCityTypeDefaults = (): CityTypeDefaultsVM => useValue(CITY_TYPE_DEFAULTS_BINDING) ?? NO_TYPE_DEFAULTS;
+
+// Where the player last dragged the window (x = -1: never moved); w and h unused.
+const CITY_LAYOUT_BINDING = bindValue<ToolboxLayoutVM>(BINDING_GROUP, "GetCityWindowLayout", DEFAULT_LAYOUT);
+
+export const useCityWindowLayout = (): ToolboxLayoutVM => useValue(CITY_LAYOUT_BINDING) ?? DEFAULT_LAYOUT;
+
+// Saves the window position to the mod settings. Sent once when a drag ends.
+export const cmdSetCityWindowLayout = (x: number, y: number) => {
+  trigger(BINDING_GROUP, "SetCityWindowLayout", Math.round(x), Math.round(y));
+};
 
 // Switches the feature of the tool with this key on or off for the loaded city.
 export const cmdSetCityFeature = (toolKey: string, on: boolean) => {
@@ -271,6 +312,21 @@ export const cmdSetHintsVisible = (visible: boolean) => {
 // settings.
 export const cmdSetToolboxLocked = (locked: boolean) => {
   trigger(BINDING_GROUP, "SetToolboxLocked", locked);
+};
+
+// The eye on a tool's button: what was changed with the tool stays on the map while the tool
+// box is open; saved in the mod settings.
+export const cmdSetToolPersistent = (key: string, persistent: boolean) => {
+  trigger(BINDING_GROUP, "SetToolPersistent", key, persistent);
+};
+
+// The tool whose guide is to be shown (ToolKey, TLMUISystem.Guide.cs), or "".
+const GUIDE_BINDING = bindValue<string>(BINDING_GROUP, "GetToolGuide", "");
+
+export const useToolGuide = (): string => useValue(GUIDE_BINDING) ?? "";
+
+export const cmdCloseToolGuide = () => {
+  trigger(BINDING_GROUP, "CloseToolGuide");
 };
 
 // Activates the tool with this key, or closes it when it is already active. Same as the

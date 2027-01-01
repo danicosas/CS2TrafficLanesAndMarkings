@@ -13,7 +13,8 @@ namespace TrafficLanesMarkings.Systems.City
     /// <summary>
     /// What the player is told about other mods. The question who builds the lanes is the game's
     /// own confirmation dialog with two buttons, and a click saves the option; so is the one who
-    /// runs the traffic lights, with three (ModConflicts.Lights.cs). Everything that
+    /// runs the traffic lights, with three (ModConflicts.Lights.cs), and the one who shapes
+    /// junctions, with two (ModConflicts.Shapes.cs). Everything that
     /// needs no answer is the plain message of <see cref="Show"/>. Each is shown once per session
     /// for the same mod and tripwire. The texts are in LocaleEN.cs.
     /// </summary>
@@ -37,6 +38,8 @@ namespace TrafficLanesMarkings.Systems.City
             public string third;
             // Called with kKeepButton, kOtherButton or kThirdButton, never for a dialog closed unanswered.
             public Action<int> answer;
+            // Not about other mods: see Confirm.
+            public bool isConfirmation;
         }
 
         // The numbers the dialog calls back with: the confirm button, the first of the other
@@ -148,7 +151,7 @@ namespace TrafficLanesMarkings.Systems.City
             AppBindings bindings = GameManager.instance.userInterface?.appBindings;
             if (bindings == null || (kDialogBinding?.GetValue(bindings) is EventBindingBase binding && !binding.active)) return;
             ChoiceDialog choice = s_Choices.Dequeue();
-            log.Info($"mod check: asking the player ({choice.title})");
+            if (!choice.isConfirmation) log.Info($"mod check: asking the player ({choice.title})");
             s_Asking = true;
             var others = new List<LocalizedString> { LocalizedString.Value(choice.other) };
             if (choice.third != null) others.Add(LocalizedString.Value(choice.third));
@@ -163,6 +166,11 @@ namespace TrafficLanesMarkings.Systems.City
         private static void OnChoice(ChoiceDialog choice, int button)
         {
             s_Asking = false;
+            if (choice.isConfirmation)
+            {
+                if (button == kKeepButton) choice.answer(button);
+                return;
+            }
             if (Mod.Settings == null) return;
             if (button != kKeepButton && button != kOtherButton && (button != kThirdButton || choice.third == null))
             {
@@ -170,6 +178,29 @@ namespace TrafficLanesMarkings.Systems.City
                 return;
             }
             choice.answer(button);
+        }
+
+        /// <summary>Asks the player before something that cannot be undone, in the same dialog
+        /// and the same queue as the questions above: the game keeps one callback, so there may
+        /// only ever be one dialog. Anything but the first button, Esc included, means no. For
+        /// buttons of TLM's own windows only: the dialog covers those, so a click there proves
+        /// that none is open.</summary>
+        internal static void Confirm(string title, string message, string yes, string no, Action confirmed)
+        {
+            // A dialog of the game or another mod on top of a question takes its callback away
+            // (AppBindings.cs:381-399), and its answer never comes.
+            s_Asking = false;
+            s_Choices.Enqueue(new ChoiceDialog
+            {
+                title = title,
+                message = message,
+                keep = yes,
+                other = no,
+                answer = _ => confirmed(),
+                isConfirmation = true,
+            });
+            // Now, and not at the watchdog's next look: that one ends when it fails.
+            ShowNextChoice();
         }
 
         private static void OnLanesChoice(int button)
@@ -184,7 +215,7 @@ namespace TrafficLanesMarkings.Systems.City
 
         // For a mod's name in a text that goes through the dialog's formatting, where \ and * have
         // a meaning (ModManager escapes them the same way).
-        private static string Escape(string name) => name.Replace("\\", "\\\\").Replace("*", "\\*");
+        internal static string Escape(string name) => name.Replace("\\", "\\\\").Replace("*", "\\*");
 
         // formatted: the text goes through the dialog's formatting.
         private static string Fill(string key, Replacement job, Culprit culprit, string builder, bool formatted)

@@ -5,6 +5,9 @@ using Game;
 using Game.Prefabs;
 using Unity.Entities;
 using Unity.Mathematics;
+using TrafficLanesMarkings.Systems.Emission;
+using LineStyle = TrafficLanesMarkings.TLMSetting.ParkingLineStyleEnum;
+using EndStyle = TrafficLanesMarkings.TLMSetting.ParkingEndStyleEnum;
 
 namespace TrafficLanesMarkings.Systems.Prefabs
 {
@@ -14,8 +17,7 @@ namespace TrafficLanesMarkings.Systems.Prefabs
     /// Vanilla only marks perpendicular and angled bays ('Parking Cross Line', 'Car Bay Line').
     /// Parallel parking uses the 'Parking Lane 2' lane prefab, which no vanilla marking references.
     /// Two prefabs per region theme are cloned from the closest vanilla marking, so material, LODs,
-    /// submeshes and archetype come along, and then get the mesh chosen in the settings (vanilla or
-    /// a G87 Road Markings decal):
+    /// submeshes and archetype come along:
     ///
     ///  * "Parallel Parking Line", cloned from 'Car Bay Line' and hosted on 'Parking Lane 2' on the
     ///    parking side: a line along the whole zone.
@@ -23,6 +25,11 @@ namespace TrafficLanesMarkings.Systems.Prefabs
     ///    m_CrossingLanes. That lane has SlotInterval 0 (a single slot), so the crossing path draws
     ///    exactly one tick at the block start and one at the block end; RequireContinue=false keeps
     ///    both ends.
+    ///
+    /// These four are in the lists of the lanes for good. Of each there is a copy per style in the
+    /// options, with that mesh (vanilla or one of TLM's own, <see cref="LineMeshSystem"/>) and in
+    /// no lane's list: the secondary lane pass paints the one for the style chosen now, or nothing
+    /// (TlmAutoLines in CustomSecondaryLaneSystem.Tlm.cs).
     ///
     /// Vanilla prefabs are never edited. CustomSecondaryLaneSystem places and cuts the lines.
     /// </summary>
@@ -41,18 +48,23 @@ namespace TrafficLanesMarkings.Systems.Prefabs
         // it would draw the line everywhere and cover the curb edge line.
         private const string kParkingLaneName = "Parking Lane 2";
 
-        // Used when the chosen mesh cannot be resolved (e.g. a G87 option without G87 installed).
+        // Used when the chosen mesh cannot be resolved.
         private const string kFallbackLineMesh = "White Dashed Line Mesh - Dense";
         private const string kFallbackEndMesh = "White Solid Line Mesh";
 
         private enum Role { Longitudinal, End }
-        private static readonly (string src, string clone, Role role)[] kRecipes =
+        // The names of the clones, and of their copies per style (the name and the style's), are
+        // saved with the lanes, so they must never change.
+        private static readonly (string src, string clone, Role role, bool isNA)[] kRecipes =
         {
-            ("EU Car Bay Line",       "TrafficLanesMarkings EU Parallel Parking Line", Role.Longitudinal),
-            ("NA Car Bay Line",       "TrafficLanesMarkings NA Parallel Parking Line", Role.Longitudinal),
-            ("EU Parking Cross Line", "TrafficLanesMarkings EU Parallel Parking End",  Role.End),
-            ("NA Parking Cross Line", "TrafficLanesMarkings NA Parallel Parking End",  Role.End),
+            ("EU Car Bay Line",       "TrafficLanesMarkings EU Parallel Parking Line", Role.Longitudinal, false),
+            ("NA Car Bay Line",       "TrafficLanesMarkings NA Parallel Parking Line", Role.Longitudinal, true),
+            ("EU Parking Cross Line", "TrafficLanesMarkings EU Parallel Parking End",  Role.End,          false),
+            ("NA Parking Cross Line", "TrafficLanesMarkings NA Parallel Parking End",  Role.End,          true),
         };
+
+        private static readonly LineStyle[] kLineStyles = (LineStyle[])Enum.GetValues(typeof(LineStyle));
+        private static readonly EndStyle[] kEndStyles = Array.FindAll((EndStyle[])Enum.GetValues(typeof(EndStyle)), style => style != EndStyle.None);
 
         private PrefabSystem _prefabSystem;
         private EntityQuery _lanePrefabQuery;
@@ -61,10 +73,15 @@ namespace TrafficLanesMarkings.Systems.Prefabs
         // The four clones, in kRecipes order. Entities are resolved through PrefabSystem on
         // every call because UpdatePrefab recreates them (see EdgeLineCloneSystem).
         private readonly NetLanePrefab[] _clones = new NetLanePrefab[4];
+        // The copies per style, by (style, isNA).
+        private readonly Dictionary<(LineStyle, bool), NetLanePrefab> _lines = new();
+        private readonly Dictionary<(EndStyle, bool), NetLanePrefab> _ends = new();
+        private NetLanePrefab _parkingLane;
 
-        /// <summary>Current prefab entity of each parallel parking clone (EU line, NA line, EU
-        /// end, NA end), Entity.Null for one that does not exist. CustomSecondaryLaneSystem
-        /// leaves them out on a road side where parking is banned.</summary>
+        /// <summary>Current prefab entity of each parallel parking clone in the lists of the lanes
+        /// (EU line, NA line, EU end, NA end), Entity.Null for one that does not exist.
+        /// CustomSecondaryLaneSystem leaves them out on a road side where parking is
+        /// banned.</summary>
         public void GetCloneEntities(out Entity euLine, out Entity naLine, out Entity euEnd, out Entity naEnd)
         {
             euLine = Resolve(0);
@@ -73,8 +90,22 @@ namespace TrafficLanesMarkings.Systems.Prefabs
             naEnd = Resolve(3);
         }
 
-        private Entity Resolve(int i)
-            => _prefabSystem != null && _clones[i] != null ? _prefabSystem.GetEntity(_clones[i]) : Entity.Null;
+        /// <summary>The clone parking lines are painted with, or Entity.Null.</summary>
+        public Entity GetLine(LineStyle style, bool isNA) => _lines.TryGetValue((style, isNA), out var clone) ? EntityOf(clone) : Entity.Null;
+
+        /// <summary>The clone the ticks at their ends are painted with, or Entity.Null.</summary>
+        public Entity GetEnd(EndStyle style, bool isNA) => _ends.TryGetValue((style, isNA), out var clone) ? EntityOf(clone) : Entity.Null;
+
+        /// <summary>Adds the prefab of the lane that every road with parking lines has.</summary>
+        public void AddLanes(HashSet<Entity> into)
+        {
+            if (_parkingLane != null) into.Add(EntityOf(_parkingLane));
+        }
+
+        private Entity Resolve(int i) => EntityOf(_clones[i]);
+
+        private Entity EntityOf(NetLanePrefab prefab)
+            => _prefabSystem != null && prefab != null ? _prefabSystem.GetEntity(prefab) : Entity.Null;
 
         protected override void OnCreate()
         {
@@ -94,65 +125,71 @@ namespace TrafficLanesMarkings.Systems.Prefabs
             Enabled = false;
             // Runs even when ParkingMarkingsEnabled is off: saved games reference the spawned
             // sublanes' prefabs by name, and missing clones mean "Unknown prefab ID" errors and
-            // stale entities. The setting only controls hosting, which ApplyOrUpdate handles.
+            // stale entities.
             try { ApplyOrUpdate(); }
             catch (Exception e) { log.Error(e, "ParkingLineCloneSystem failed"); }
         }
 
         /// <summary>
-        /// Creates the parking-marking prefabs, or refreshes their mesh and hosting to match the current
-        /// settings. Idempotent.
+        /// Creates or refreshes the parking-marking prefabs. Idempotent.
         /// </summary>
         public void ApplyOrUpdate()
         {
-            string lineMeshName = Mod.Settings?.ParkingLineMeshName() ?? kFallbackLineMesh;
-            string endMeshName = Mod.Settings != null ? Mod.Settings.ParkingEndMeshName() : kFallbackEndMesh;
-            bool parkingOn = Mod.Settings == null || Mod.Settings.ParkingMarkingsEnabled;
-            bool wantEnds = parkingOn && endMeshName != null;
+            // For the clones in the lanes' lists. Only cities saved before there was a copy per
+            // style have lanes of these, so they get the style chosen when the game starts: such a
+            // city looks as it did until its roads are painted again (AutoLineSystem).
+            AutoLineOptions options = AutoLineOptions.Current;
+            string lineMeshName = TLMSetting.MeshName(options.parkingStyle);
+            string endMeshName = TLMSetting.MeshName(options.parkingEndStyle);
 
             // Resolve every prefab we need by name in one pass over NetLanePrefab entities.
             var wantedLanes = new HashSet<string>(kCarriagewayLaneNames) { kParkingLaneName };
-            foreach (var r in kRecipes) { wantedLanes.Add(r.src); wantedLanes.Add(r.clone); }
+            foreach (var r in kRecipes)
+            {
+                wantedLanes.Add(r.src);
+                wantedLanes.Add(r.clone);
+                if (r.role == Role.Longitudinal) foreach (LineStyle style in kLineStyles) wantedLanes.Add(StyleName(r.clone, style));
+                else foreach (EndStyle style in kEndStyles) wantedLanes.Add(StyleName(r.clone, style));
+            }
             var laneByName = LaneCloning.FindLanes(_prefabSystem, _lanePrefabQuery, wantedLanes);
 
             var carriageway = LaneCloning.ResolveLanes(laneByName, kCarriagewayLaneNames, "carriageway host lane");
             if (!laneByName.TryGetValue(kParkingLaneName, out var parkingLane) || parkingLane == null)
             { log.Warn($"parallel parking lane '{kParkingLaneName}' not found — aborting"); return; }
             if (carriageway.Count == 0) { log.Warn("no carriageway host lanes found — aborting"); return; }
+            _parkingLane = parkingLane;
 
-            var meshByName = LaneCloning.ResolveMeshes(_prefabSystem, _meshPrefabQuery, new[] { lineMeshName, endMeshName, kFallbackLineMesh, kFallbackEndMesh });
+            var meshNames = new HashSet<string> { kFallbackLineMesh, kFallbackEndMesh };
+            foreach (LineStyle style in kLineStyles) meshNames.Add(TLMSetting.MeshName(style));
+            foreach (EndStyle style in kEndStyles) meshNames.Add(TLMSetting.MeshName(style));
+            var meshByName = LaneCloning.ResolveMeshes(_prefabSystem, _meshPrefabQuery, meshNames);
             RenderPrefab lineMesh = LaneCloning.PickMesh(meshByName, lineMeshName, kFallbackLineMesh, "longitudinal line");
-            RenderPrefab endMesh = wantEnds ? LaneCloning.PickMesh(meshByName, endMeshName, kFallbackEndMesh, "end tick") : null;
+            RenderPrefab endMesh = endMeshName != null ? LaneCloning.PickMesh(meshByName, endMeshName, kFallbackEndMesh, "end tick") : null;
 
             int touched = 0;
             for (int r = 0; r < kRecipes.Length; r++)
             {
-                var (srcName, cloneName, role) = kRecipes[r];
-                // Created unconditionally; the settings only decide whether hosting is attached.
+                var (srcName, cloneName, role, isNA) = kRecipes[r];
                 if (!LaneCloning.TryGetOrDuplicate(_prefabSystem, laneByName, srcName, cloneName, out var cloneBase, out var sec))
                     continue;
                 _clones[r] = cloneBase;
 
+                Lay(sec, role);
                 RenderPrefab mesh;
                 if (role == Role.Longitudinal)
                 {
-                    sec.m_LeftLanes = parkingOn ? MakeInfos(carriageway) : Array.Empty<SecondaryLaneInfo>();
-                    sec.m_RightLanes = parkingOn ? MakeInfos(new[] { parkingLane }) : Array.Empty<SecondaryLaneInfo>();
-                    sec.m_CrossingLanes = Array.Empty<SecondaryLaneInfo2>();
-                    sec.m_FitToParkingSpaces = false;
-                    sec.m_CanFlipSides = true;
+                    sec.m_LeftLanes = MakeInfos(carriageway);
+                    sec.m_RightLanes = MakeInfos(new[] { parkingLane });
                     mesh = lineMesh;
+                    foreach (LineStyle style in kLineStyles)
+                        if (TryMakeStyle(laneByName, meshByName, srcName, StyleName(cloneName, style), role, TLMSetting.MeshName(style), out var clone)) { _lines[(style, isNA)] = clone; touched++; }
                 }
                 else // Role.End
                 {
-                    sec.m_LeftLanes = Array.Empty<SecondaryLaneInfo>();
-                    sec.m_RightLanes = Array.Empty<SecondaryLaneInfo>();
-                    sec.m_CrossingLanes = wantEnds ? MakeCrossInfos(new[] { parkingLane }) : Array.Empty<SecondaryLaneInfo2>();
-                    sec.m_FitToParkingSpaces = true;
-                    sec.m_CanFlipSides = true;
-                    sec.m_LengthOffset = new float2(-0.1f, 0f);
-                    sec.m_PositionOffset = new float3(0.1f, 0f, 0f);
+                    sec.m_CrossingLanes = MakeCrossInfos(new[] { parkingLane });
                     mesh = endMesh ?? lineMesh;
+                    foreach (EndStyle style in kEndStyles)
+                        if (TryMakeStyle(laneByName, meshByName, srcName, StyleName(cloneName, style), role, TLMSetting.MeshName(style), out var clone)) { _ends[(style, isNA)] = clone; touched++; }
                 }
 
                 int swapped = LaneCloning.SwapMesh(cloneBase, mesh);
@@ -161,7 +198,35 @@ namespace TrafficLanesMarkings.Systems.Prefabs
                 log.Debug($"applied '{cloneName}' ({role}): mesh='{(mesh != null ? mesh.name : "<source>")}' swapped={swapped}");
             }
 
-            log.Info($"ParkingLineCloneSystem: applied {touched} prefab(s) (enabled={parkingOn}, line='{lineMeshName}', end='{endMeshName ?? "(none)"}')");
+            log.Info($"ParkingLineCloneSystem: applied {touched} prefab(s) (line='{lineMeshName}', end='{endMeshName ?? "(none)"}')");
+        }
+
+        private static string StyleName(string cloneName, LineStyle style) => $"{cloneName} {style}";
+
+        private static string StyleName(string cloneName, EndStyle style) => $"{cloneName} {style}";
+
+        /// <summary>A clone to paint with: as the one in the lanes' lists, with the mesh of one
+        /// style, and in no list.</summary>
+        private bool TryMakeStyle(Dictionary<string, NetLanePrefab> laneByName, Dictionary<string, RenderPrefab> meshByName,
+            string srcName, string name, Role role, string meshName, out NetLanePrefab clone)
+        {
+            if (!LaneCloning.TryGetOrDuplicate(_prefabSystem, laneByName, srcName, name, out clone, out var sec)) return false;
+            Lay(sec, role);
+            bool line = role == Role.Longitudinal;
+            LaneCloning.SwapMesh(clone, LaneCloning.PickMesh(meshByName, meshName, line ? kFallbackLineMesh : kFallbackEndMesh, name));
+            _prefabSystem.UpdatePrefab(clone);
+            return true;
+        }
+
+        /// <summary>How a clone lies on the road, without any lane it is painted along.</summary>
+        private static void Lay(SecondaryLane sec, Role role)
+        {
+            LaneCloning.ClearHosting(sec);
+            sec.m_CanFlipSides = true;
+            sec.m_FitToParkingSpaces = role == Role.End;
+            if (role != Role.End) return;
+            sec.m_LengthOffset = new float2(-0.1f, 0f);
+            sec.m_PositionOffset = new float3(0.1f, 0f, 0f);
         }
 
         private static SecondaryLaneInfo[] MakeInfos(IReadOnlyList<NetLanePrefab> lanes)

@@ -20,17 +20,22 @@ namespace TrafficLanesMarkings.Systems.UI
         // TLMToolSystemBase.ToolKey; the UI picks icon and tooltip by it.
         public string key = "";
         public bool active;
+        // The eye on the button: the tool has a persistent overlay (PersistentOverlays), and it is on.
+        public bool canPersist;
+        public bool persistent;
     }
 
     /// <summary>Saved rectangle of the tool box, in UI pixels from the top-left corner.
     /// x = -1 means the player never moved it (the UI uses its default spot); w and h 0 mean
-    /// "fit the content".</summary>
+    /// "fit the content". <c>scale</c> is the interface scale, in percent, it was placed
+    /// at: at another one the UI sees to it that it is on screen.</summary>
     public class ToolboxLayoutVM
     {
         public int x = -1;
         public int y = -1;
         public int w;
         public int h;
+        public int scale = 100;
     }
 
     /// <summary>One icon anchored to a point in the world, already projected (CSS px, origin
@@ -67,20 +72,96 @@ namespace TrafficLanesMarkings.Systems.UI
         public bool underground;
     }
 
-    /// <summary>The Edit Network window: whether the tool is active and which mode it is in.
-    /// </summary>
+    /// <summary>The Edit Network window: whether the tool is active and which mode it is in
+    /// (EditNetworkMode). The rest is for Connect: the shape (ConnectShape), the loop's radius in
+    /// metres and side, and the road type picked, an id of <see cref="RoadTypeVM"/> or -1 for
+    /// that of the first end. The next three are for Parallel: the distance in metres, the side,
+    /// and the road type picked or -1 for that of the stretch. <c>splitRoad</c>: the same for the
+    /// road Split node builds, -1 for that of the widest road that moves. <c>canUndoArrange</c>: Even slope,
+    /// Line or Circle did something that can be taken back.</summary>
     public class EditNetworkVM
     {
         public bool active;
-        public bool removeMode;
+        public int mode;
+        public int shape;
+        public int loopRadius;
+        public bool loopOtherSide;
+        public int road = -1;
+        public int parallelDistance;
+        public bool parallelLeft;
+        public int parallelRoad = -1;
+        public int splitRoad = -1;
+        public bool canUndoArrange;
+    }
+
+    /// <summary>A road type a tool can build (Utilities.RoadTypeList): the index of its prefab
+    /// entity, its name in the game's language and the address of its picture.</summary>
+    public class RoadTypeVM
+    {
+        public int id;
+        public string name = "";
+        public string icon = "";
+    }
+
+    /// <summary>The Junction Shape window (TLMUISystem.JunctionShape.cs); mirrored by
+    /// JunctionShapeVM in hooks/useJunctionShape.ts. No ends: no junction is selected.
+    /// <c>changed</c>: a road end has a value, or the junction a node type of the player's, so
+    /// there is something to reset. <c>type</c>: its JunctionTypeKind; <c>types</c>: those it can
+    /// have. The three after them: what the type leaves to the player, <c>canShape</c> for shift,
+    /// slope, stretch and twist.</summary>
+    public class JunctionShapeVM
+    {
+        public bool active;
+        public bool changed;
+        public int type;
+        public int[] types = Array.Empty<int>();
+        public bool canRotate;
+        public bool canShape;
+        public bool canLevel;
+        public JunctionShapeEndVM[] ends = Array.Empty<JunctionShapeEndVM>();
+    }
+
+    /// <summary>One road end: <c>id</c> the road's Entity.Index; <c>locked</c> why it cannot be
+    /// changed ("owned", "fixed" or empty). <c>offset</c> is how far the end sits back, the
+    /// player's value when <c>offsetSet</c> and what the game made it otherwise.
+    /// <c>picked</c>: selected in the window, as the first (1) or the second (2); otherwise 0.
+    /// <c>level</c>: RoadEndLevel; <c>canMeet</c>: its Meet can be chosen here. <c>slope</c> is the
+    /// slope the road leaves the junction with, <c>baseSlope</c> the one without the player's
+    /// added degrees. <c>stretch</c>: the width in percent of the game's. Metres and
+    /// degrees.</summary>
+    public class JunctionShapeEndVM
+    {
+        public int id;
+        public string locked = "";
+        public bool hasOffset;
+        public bool offsetSet;
+        public float offset;
+        public float minOffset;
+        public float maxOffset;
+        public float shift;
+        public float rotation;
+        public int picked;
+        public int level;
+        public bool canMeet;
+        public float slope;
+        public float baseSlope;
+        public float stretch;
+        public float twist;
     }
 
     /// <summary>The Timed Traffic Lights window (TLMUISystem.TrafficLights.cs); mirrored by
     /// TimedLightsVM in hooks/useTrafficLights.ts. <c>state</c>: "none" (no program),
     /// "manual" or "timed". <c>phase</c> is TrafficLightPhase; <c>elapsed</c> the seconds
     /// spent in it. <c>wait</c> and <c>flow</c> are the vehicles the adaptive timing last
-    /// compared, for the whole group. <c>follow</c>: the program runs or is tested and
-    /// <c>editStep</c> moves on with it. <c>removeArmed</c>: the next press of Remove or of
+    /// compared, for the whole group; <c>ending</c>: they meet the condition of the step that
+    /// is on. <c>crossings</c>: the junction has any; <c>crossingsAuto</c>: all of them follow
+    /// the vehicle lights in every step. <c>busRoads</c>, <c>tramRoads</c>: roads where buses
+    /// or trams can have lights of their own, and <c>busOwn</c>, <c>tramOwn</c> of them where they
+    /// do; <c>tramsShareLane</c>: on a road they share a lane with others. <c>trains</c>: a train
+    /// or metro track runs through the junction, whether it has a program or not;
+    /// <c>trainsUnlit</c>: and its pedestrian crossings get no lights, because TLM does not build
+    /// the lanes. <c>follow</c>: the
+    /// program runs or is tested and <c>editStep</c> moves on with it. <c>removeArmed</c>: the next press of Remove or of
     /// the reset key removes the program.</summary>
     public class TimedLightsVM
     {
@@ -99,6 +180,22 @@ namespace TrafficLanesMarkings.Systems.UI
         public float elapsed;
         public float wait;
         public float flow;
+        public bool ending;
+        public bool crossings;
+        public bool crossingsAuto;
+        public int busRoads;
+        public int busOwn;
+        public int tramRoads;
+        public int tramOwn;
+        public bool tramsShareLane;
+        public bool trains;
+        public bool trainsUnlit;
+        /// <summary>Roads whose turns have different lights, and how many traffic lights were
+        /// added on the posts of the junction to show them (SignalHeadSystem);
+        /// <c>turnsShare</c>: some turn has none of its own, because there is none to add.</summary>
+        public int turnRoads;
+        public int addedLights;
+        public bool turnsShare;
         public int editStep;
         public bool follow;
         public bool removeArmed;
@@ -108,20 +205,24 @@ namespace TrafficLanesMarkings.Systems.UI
     }
 
     /// <summary>One step: its name (empty for the default), times in seconds and how many
-    /// lights are green in it at the selected junction.</summary>
+    /// lights are green in it at the selected junction. <c>change</c> is a
+    /// TrafficLightStepChange, <c>sensitivity</c> goes with its first value.</summary>
     public class TimedStepVM
     {
         public string name = "";
         public int min;
         public int max;
         public int green;
+        public int change;
+        public float sensitivity;
     }
 
     /// <summary>The Adjust Roads panel (TLMUISystem.AdjustRoads.cs); mirrored by AdjustRoadsVM
     /// in hooks/useAdjustRoads.ts. <c>name</c> is the first street's name, <c>streets</c> how
     /// many streets the route runs along. <c>ring</c>: a closed ring of one-way roads, where
     /// the roundabout buttons are offered. <c>ringSpeed</c>: the speed the ring button would
-    /// set, in the player's unit (0: none). <c>bundles</c> is indexed by Bundle.</summary>
+    /// set, in the player's unit (0: none). <c>bundles</c> is indexed by Bundle.
+    /// <c>streetNames</c> and <c>pinned</c>: in TLMUISystem.AdjustRoads.cs.</summary>
     public class AdjustRoadsVM
     {
         public bool active;
@@ -138,6 +239,8 @@ namespace TrafficLanesMarkings.Systems.UI
         public AdjustBundleVM[] bundles = Array.Empty<AdjustBundleVM>();
         /// <summary>The last press; <c>serial</c> 0 before the first.</summary>
         public AdjustReportVM report = new AdjustReportVM();
+        public AdjustStreetVM[] streetNames = Array.Empty<AdjustStreetVM>();
+        public PinnedRouteVM[] pinned = Array.Empty<PinnedRouteVM>();
     }
 
     /// <summary>One bundle button: <c>offered</c> it has something to do on the route,
@@ -151,7 +254,8 @@ namespace TrafficLanesMarkings.Systems.UI
     }
 
     /// <summary>What a bundle button did: junctions and roads changed, what was skipped and
-    /// why, and the tool keys of the parts left out because their feature is off.</summary>
+    /// why, the tool keys of the parts left out because their feature is off, and those of the
+    /// parts left out because TLM does not build the lanes (<see cref="LeftOutVM"/>).</summary>
     public class AdjustReportVM
     {
         public int serial;
@@ -161,6 +265,16 @@ namespace TrafficLanesMarkings.Systems.UI
         public int roads;
         public AdjustSkipVM[] skipped = Array.Empty<AdjustSkipVM>();
         public string[] off = Array.Empty<string>();
+        public LeftOutVM noLanes = new LeftOutVM();
+    }
+
+    /// <summary>The parts of a set-up that were left out because they need TLM's lane system and it
+    /// does not run: <c>parts</c> their keys, as in <c>AdjustReportVM.off</c>; <c>builder</c> the
+    /// mod that builds the lanes, empty for the game.</summary>
+    public class LeftOutVM
+    {
+        public string[] parts = Array.Empty<string>();
+        public string builder = "";
     }
 
     public class AdjustSkipVM
@@ -170,21 +284,28 @@ namespace TrafficLanesMarkings.Systems.UI
     }
 
     /// <summary>What the hints panel shows: the active tool, the key of its current hint and
-    /// the key of a transient message. Empty strings when there is none.</summary>
+    /// the key of a transient message. Empty strings when there is none. <c>underground</c>: the
+    /// tool has the underground view on; <c>undergroundKey</c>: the name of the key that switches
+    /// it.</summary>
     public class ToolHintVM
     {
         public string tool = "";
         public string hint = "";
         public string message = "";
+        public bool underground;
+        public string undergroundKey = "";
     }
 
     /// <summary>Settings the UI reads: whether the hints panel is shown, whether the tool box is
-    /// locked in place, and the opacity of world icons in (0, 1].</summary>
+    /// locked in place, the opacity of world icons in (0, 1], and for TLM's windows the opacity
+    /// while the pointer is elsewhere and the interface scale (1: as the game's).</summary>
     public class UiOptionsVM
     {
         public bool hintsVisible = true;
         public bool toolboxLocked = false;
         public float overlayOpacity = 1f;
+        public float windowOpacity = 1f;
+        public float interfaceScale = 1f;
     }
 
     /// <summary>The city window (mods/city-window.tsx): feature switches, policies and the
@@ -200,19 +321,26 @@ namespace TrafficLanesMarkings.Systems.UI
         public CityResultVM result = new CityResultVM();
         public string filePath = "";
         public string markingsFilePath = "";
+        // For the reasons of what is locked: the mods that build the lanes and the routes instead
+        // of TLM; empty for the game, and while TLM does it.
+        public string lanesBy = "";
+        public string routesBy = "";
     }
 
     /// <summary>One feature switch. <c>key</c> is the ToolKey of its tool; <c>locked</c>
-    /// means the tool is not running this session whatever the switch says.</summary>
+    /// means the tool is not running this session whatever the switch says, and <c>reason</c> why:
+    /// "lanes" or "routes" when TLM does not build those, empty for anything else.</summary>
     public class CityFeatureVM
     {
         public string key = "";
         public bool on = true;
         public bool locked;
+        public string reason = "";
     }
 
     /// <summary>One policy from CityPolicies: <c>group</c> is a PolicyGroup value,
-    /// <c>kind</c> a PolicyKind value, <c>choices</c> the option names of a Choice.</summary>
+    /// <c>kind</c> a PolicyKind value, <c>choices</c> the option names of a Choice. <c>locked</c>: the
+    /// system it acts through does not run (PolicyNeeds), for the same <c>reason</c> as above.</summary>
     public class CityPolicyVM
     {
         public string key = "";
@@ -223,10 +351,14 @@ namespace TrafficLanesMarkings.Systems.UI
         public int max;
         public int step = 1;
         public string[] choices = Array.Empty<string>();
+        public bool locked;
+        public string reason = "";
     }
 
     /// <summary>What the last maintenance action did: its key (empty for none), two counts,
     /// a file path or error text, and for a failure its kind ("noFile", "io", "format").
+    /// <c>closedWays</c> and <c>openWays</c>: after a markings import, the ways raised islands close
+    /// and the lanes whose only way on stays open over one.
     /// <c>serial</c> changes with every new result.</summary>
     public class CityResultVM
     {
@@ -234,6 +366,8 @@ namespace TrafficLanesMarkings.Systems.UI
         public bool ok;
         public int a;
         public int b;
+        public int closedWays;
+        public int openWays;
         public string detail = "";
         public string error = "";
         public int serial;
@@ -254,9 +388,15 @@ namespace TrafficLanesMarkings.Systems.UI
         public int toolState;
         public int areaVertexCount;
         public int currentAreaStyle;
+        // An IslandSurface when the next fill is a raised island, otherwise -1.
+        public int currentIsland = -1;
         public int selectedNodeIndex = -1;
         public int currentStyle;
+        // Of the next line drawn, as LineVM.look.
+        public string currentLook = "";
         public bool vanillaHidden;
+        // The reset would clear something on the selected junction or road.
+        public bool canResetMarkings;
         public int lastClickedLine = -1;
         public int lastClickedTick;
         public int hoveredLineInGame = -1;
@@ -267,17 +407,18 @@ namespace TrafficLanesMarkings.Systems.UI
         // and the global option.
         public int autoMode;
         public bool autoGlobalOn = true;
-        // One per road entering the junction, in ConnectedEdge order.
+        // One per road with a painted crosswalk at the junction, in ConnectedEdge order.
         public ApproachVM[] approaches = Array.Empty<ApproachVM>();
+        // The crosswalk patterns that can be painted (CrosswalkStyle), in the picker's order.
+        public int[] crosswalkStyles = Array.Empty<int>();
         // The dot picked as the start of a line (SourceSelected), and its sideways offset.
         public bool hasSourceDot;
         public float sourceDotOffsetM;
         // A selected road instead of a junction (-1 = none; selectedNodeIndex is then the same
-        // edge, the owner of the drawn lines and areas): the game's lines left to right, whether
-        // anything is set on it, and the result of the last Shift+click along the stretch.
+        // edge, the owner of the drawn lines and areas): the game's lines left to right, and
+        // the result of the last Shift+click along the stretch.
         public int selectedEdgeIndex = -1;
         public RoadLineVM[] roadLines = Array.Empty<RoadLineVM>();
-        public bool roadHasSettings;
         // The road type's default for these lines: a readable name of the type ("" for none),
         // whether lines follow a default of the city and one of a pack, and whether the road has
         // line settings that can be made the city's default.
@@ -333,11 +474,14 @@ namespace TrafficLanesMarkings.Systems.UI
     {
         public string name = "";
         public int style;
+        // The template's colour, width and settings, as LineVM.look.
+        public string look = "";
         public int curv;
     }
 
     /// <summary>A fill template: its name and the fill settings as AreaVM gives them. Angle,
-    /// spacing and line style count for stripes, grid and chevron only.</summary>
+    /// spacing and line style count for stripes, grid and chevron only, the last four for a raised
+    /// island.</summary>
     public class FillTemplateVM
     {
         public string name = "";
@@ -346,6 +490,10 @@ namespace TrafficLanesMarkings.Systems.UI
         public int fillAngle;
         public float fillSpacing;
         public int fillLineStyle;
+        public int islandSurface;
+        public float islandHeight;
+        public float kerbWidth;
+        public float cornerRadius;
     }
 
     public class RoadLineVM
@@ -357,6 +505,10 @@ namespace TrafficLanesMarkings.Systems.UI
         // The road type has a default for it, and which: -1, -2 or a MarkingStyle, as choice.
         public bool hasTypeDefault;
         public int typeChoice = -1;
+        // With a MarkingStyle in choice and in typeChoice: the line's colour, width and settings, as
+        // LineVM.look.
+        public string look = "";
+        public string typeLook = "";
         // Something is painted along it now.
         public bool painted;
     }
@@ -364,13 +516,16 @@ namespace TrafficLanesMarkings.Systems.UI
     public class ApproachVM
     {
         public int approachIndex;
-        public bool hideCrosswalk;
+        // 0 the game's own paint, -1 none, otherwise the CrosswalkStyle.
+        public int crosswalk;
     }
 
     public class LineVM
     {
         public int lineIndex;
         public int style;
+        // The colour, width and settings that differ from the style (LineLooks.ToText); "" for none.
+        public string look = "";
         public int curv;
         public SegmentVM[] segments = Array.Empty<SegmentVM>();
     }
@@ -399,6 +554,11 @@ namespace TrafficLanesMarkings.Systems.UI
         public int fillAngle;
         public float fillSpacing;
         public int fillLineStyle;
+        // A raised island: its IslandSurface, the others in metres.
+        public int islandSurface;
+        public float islandHeight;
+        public float kerbWidth;
+        public float cornerRadius;
     }
 
     /// <summary>Screen anchor of one in-world popover (CSS px, origin top-left). Segment

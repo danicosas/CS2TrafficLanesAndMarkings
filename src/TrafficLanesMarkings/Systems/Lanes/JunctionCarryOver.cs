@@ -29,11 +29,16 @@ namespace TrafficLanesMarkings.Systems.Lanes
     /// the other way, lanes and dots count from the other side of the road, so their numbers are
     /// changed first to those of the same lanes and dots on the joined road
     /// (<see cref="TurnLanes"/>, <see cref="TurnMarkings"/>). What has no counterpart there is
-    /// removed and counted (<see cref="DroppedSettings"/>). Priority signs, junction rules,
+    /// removed and counted (<see cref="DroppedSettings"/>); a lane that loses one connector so
+    /// loses all and goes back to the game's connections (<see cref="FreeLanes"/>), or it could
+    /// not reach the joined road any more. Priority signs, junction rules,
     /// signal lights and approach settings are stored for the road as its drivers meet the
     /// junction, so for them the name is all that changes.
+    ///
+    /// Roads that go to another junction, and a road that is turned round in place, are in
+    /// JunctionCarryOver.Move.cs.
     /// </summary>
-    public static class JunctionCarryOver
+    public static partial class JunctionCarryOver
     {
         /// <summary>Whether the junction has any setting that names a road.</summary>
         public static bool HasSettings(EntityManager em, Entity node)
@@ -42,22 +47,30 @@ namespace TrafficLanesMarkings.Systems.Lanes
             return em.HasBuffer<LaneConnector>(node) || em.HasBuffer<LaneArrow>(node) || em.HasBuffer<PrioritySign>(node)
                 || em.HasBuffer<JunctionRule>(node) || em.HasBuffer<TrafficLightStepLight>(node)
                 || em.HasBuffer<MarkingApproach>(node) || em.HasBuffer<MarkingLine>(node)
-                || em.HasBuffer<MarkingAreaVertex>(node) || em.HasBuffer<MarkingPointOffset>(node);
+                || em.HasBuffer<MarkingAreaVertex>(node) || em.HasBuffer<MarkingPointOffset>(node)
+                || em.HasBuffer<MarkingSymbol>(node) || em.HasBuffer<TrainSignalHold>(node);
         }
 
         /// <summary>Hands the settings at the end junction <paramref name="piece"/> shares with
         /// <paramref name="old"/> over to it. A piece between two cuts shares none. After a split
         /// only for a piece that runs the same way as the old road. After a join the piece is the
         /// joined road, called once for each old road, with <paramref name="sameWay"/> false for
-        /// one that ran the other way.</summary>
-        public static void Carry(EntityManager em, Entity old, Entity piece, bool sameWay = true)
+        /// one that ran the other way. The values of Junction Shape are stored on the road itself
+        /// and go over in the same way. A symbol of a junction that lies on a piece which does not
+        /// meet it goes to that road, but not with <paramref name="moved"/>: then
+        /// <see cref="Move"/> takes it along.</summary>
+        public static void Carry(EntityManager em, Entity old, Entity piece, bool sameWay = true, bool moved = false)
         {
+            JunctionShapeUtils.CarryOver(em, old, piece, sameWay);
             var from = em.GetComponentData<Edge>(old);
             var to = em.GetComponentData<Edge>(piece);
             Entity start = sameWay ? from.m_Start : from.m_End;
             Entity end = sameWay ? from.m_End : from.m_Start;
             if (start == to.m_Start && HasSettings(em, start)) HandOver(em, start, old, piece, sameWay);
             if (end == to.m_End && HasSettings(em, end)) HandOver(em, end, old, piece, sameWay);
+            if (moved) return;
+            if (start != to.m_Start) MarkingSymbolUtils.LeaveOnRoad(em, start, old, piece, sameWay);
+            if (end != to.m_End) MarkingSymbolUtils.LeaveOnRoad(em, end, old, piece, sameWay);
         }
 
         private static void HandOver(EntityManager em, Entity node, Entity old, Entity piece, bool sameWay)
@@ -71,7 +84,9 @@ namespace TrafficLanesMarkings.Systems.Lanes
             }
             bool mapped = LaneConnectorUtils.TryMirrorLanes(em, old, piece, s_Lanes);
             if (!mapped) Mod.log.Info($"junction settings: node {node.Index}: the lanes of edge {old.Index} have no counterpart on {piece.Index}, what names them is dropped");
-            TurnLanes(em, node, old, piece);
+            LaneLayout before = new LaneLayout(em, old), after = new LaneLayout(em, piece);
+            FreeLanes(em, node, connector => !TurnConnector(ref connector, old, before, after));
+            TurnLanes(em, node, old, before, after);
             Rename(em, node, old, piece);
             s_Dots.Clear();
             if (mapped) MarkingRoadDrawing.MapForTurnedEnd(em, old, piece, s_Dots);
@@ -83,21 +98,18 @@ namespace TrafficLanesMarkings.Systems.Lanes
         private static readonly Dictionary<int, int> s_Lanes = new Dictionary<int, int>();
         private static readonly Dictionary<int, int> s_Dots = new Dictionary<int, int>();
 
-        /// <summary>Changes the lane numbers of <paramref name="old"/> in connectors and arrows to
-        /// those of the same lanes of <paramref name="joined"/>, with its lane layout. Which way
+        /// <summary>Changes the lane numbers of <paramref name="old"/> in connectors, arrows and held train signals to
+        /// those of the same lanes of the road that is there now, with its lane layout. Which way
         /// an arrow points is seen by the driver and stays.</summary>
-        private static void TurnLanes(EntityManager em, Entity node, Entity old, Entity joined)
+        private static void TurnLanes(EntityManager em, Entity node, Entity old, LaneLayout before, LaneLayout after)
         {
-            uint before = LaneConnectorUtils.Signature(em, old);
-            uint after = LaneConnectorUtils.Signature(em, joined);
             if (em.HasBuffer<LaneConnector>(node))
             {
                 var connectors = em.GetBuffer<LaneConnector>(node);
                 for (int i = connectors.Length - 1; i >= 0; i--)
                 {
                     var connector = connectors[i];
-                    if ((connector.sourceEdge != old || TurnLane(ref connector.sourceLane, ref connector.sourceSignature, before, after))
-                        && (connector.targetEdge != old || TurnLane(ref connector.targetLane, ref connector.targetSignature, before, after)))
+                    if (TurnConnector(ref connector, old, before, after))
                     {
                         connectors[i] = connector;
                         continue;
@@ -113,7 +125,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
                 for (int i = arrows.Length - 1; i >= 0; i--)
                 {
                     var arrow = arrows[i];
-                    if (arrow.edge != old || TurnLane(ref arrow.lane, ref arrow.signature, before, after))
+                    if (arrow.edge != old || TurnLane(ref arrow.lane, ref arrow.signature, before.road, after.road))
                     {
                         arrows[i] = arrow;
                         continue;
@@ -123,6 +135,31 @@ namespace TrafficLanesMarkings.Systems.Lanes
                 }
                 if (arrows.Length == 0) em.RemoveComponent<LaneArrow>(node);
             }
+            if (em.HasBuffer<TrainSignalHold>(node))
+            {
+                var holds = em.GetBuffer<TrainSignalHold>(node);
+                for (int i = holds.Length - 1; i >= 0; i--)
+                {
+                    var hold = holds[i];
+                    if (hold.edge != old || TurnLane(ref hold.lane, ref hold.signature, before.track, after.track))
+                    {
+                        holds[i] = hold;
+                        continue;
+                    }
+                    holds.RemoveAt(i);
+                    DroppedSettings.Add(DroppedKind.TrainSignal);
+                }
+                if (holds.Length == 0) em.RemoveComponent<TrainSignalHold>(node);
+            }
+        }
+
+        /// <summary>False when one of its lanes on <paramref name="old"/> has no
+        /// counterpart.</summary>
+        private static bool TurnConnector(ref LaneConnector connector, Entity old, LaneLayout before, LaneLayout after)
+        {
+            uint was = before.Of(connector.kind), now = after.Of(connector.kind);
+            return (connector.sourceEdge != old || TurnLane(ref connector.sourceLane, ref connector.sourceSignature, was, now))
+                   && (connector.targetEdge != old || TurnLane(ref connector.targetLane, ref connector.targetSignature, was, now));
         }
 
         private static bool TurnLane(ref byte lane, ref uint signature, uint before, uint after)
@@ -134,10 +171,11 @@ namespace TrafficLanesMarkings.Systems.Lanes
         }
 
         /// <summary>The same for the dots of <paramref name="old"/> that lines, fills and dot
-        /// offsets of the junction are drawn from. A corner between two roads has no number. An
-        /// offset counts for nothing: it only shows in the lines and fills on its dot.</summary>
+        /// offsets of the junction are drawn from. A corner between two roads has no
+        /// number.</summary>
         private static void TurnMarkings(EntityManager em, Entity node, Entity old)
         {
+            MarkingSymbolUtils.Turn(em, node, old);
             var goneLines = new HashSet<int>();
             var goneAreas = new HashSet<int>();
             if (em.HasBuffer<MarkingLine>(node))
@@ -174,6 +212,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
                     else
                     {
                         offsets.RemoveAt(i);
+                        DroppedSettings.Add(DroppedKind.MovedDot);
                     }
                 }
             }
@@ -245,6 +284,16 @@ namespace TrafficLanesMarkings.Systems.Lanes
                     rules[i] = rule;
                 }
             }
+            if (em.HasBuffer<TrainSignalHold>(node))
+            {
+                var holds = em.GetBuffer<TrainSignalHold>(node);
+                for (int i = 0; i < holds.Length; i++)
+                {
+                    var hold = holds[i];
+                    if (hold.edge == old) hold.edge = piece;
+                    holds[i] = hold;
+                }
+            }
             if (em.HasBuffer<TrafficLightStepLight>(node))
             {
                 var lights = em.GetBuffer<TrafficLightStepLight>(node);
@@ -274,6 +323,8 @@ namespace TrafficLanesMarkings.Systems.Lanes
         /// <see cref="MarkingValidationSystem"/>, later in this phase.</summary>
         private static void RenameMarkings(EntityManager em, Entity node, Entity old, Entity piece, bool dots)
         {
+            // Named by their place, not by a dot.
+            MarkingSymbolUtils.Rename(em, node, old, piece);
             if (dots && em.HasBuffer<MarkingLine>(node))
             {
                 var lines = em.GetBuffer<MarkingLine>(node);

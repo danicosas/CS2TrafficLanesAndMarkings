@@ -19,7 +19,18 @@ namespace TrafficLanesMarkings.Systems.City
         {
             Feature.JunctionRestrictions, Feature.LaneConnectors, Feature.PrioritySigns,
             Feature.SpeedLimits, Feature.ParkingRestrictions, Feature.VehicleRestrictions,
-            Feature.TimedTrafficLights,
+            Feature.TimedTrafficLights, Feature.TrainSignals, Feature.RoadSigns,
+        };
+
+        /// <summary>What the UI names the switch for the signs by: they have no tool of their own, only
+        /// a page of Road Dressing, which stays.</summary>
+        public const string kRoadSignsKey = "roadSigns";
+
+        /// <summary>The tools whose settings only TLM's lane system applies: without it there are
+        /// none. The same for policies: <see cref="PolicyNeeds.Lanes"/>.</summary>
+        public static readonly string[] LaneTools =
+        {
+            LaneConnectorToolSystem.kToolKey, LaneArrowToolSystem.kToolKey, PrioritySignToolSystem.kToolKey, SpeedLimitToolSystem.kToolKey,
         };
 
         /// <summary>The ToolKey of the feature's tool; the UI names the switch by it too.</summary>
@@ -34,6 +45,8 @@ namespace TrafficLanesMarkings.Systems.City
                 case Feature.ParkingRestrictions: return ParkingRestrictionToolSystem.kToolKey;
                 case Feature.VehicleRestrictions: return VehicleRestrictionToolSystem.kToolKey;
                 case Feature.TimedTrafficLights: return TimedTrafficLightToolSystem.kToolKey;
+                case Feature.TrainSignals: return TrainSignalToolSystem.kToolKey;
+                case Feature.RoadSigns: return kRoadSignsKey;
             }
             return "";
         }
@@ -76,16 +89,25 @@ namespace TrafficLanesMarkings.Systems.City
     /// ParkingBanSystem and TurnOnRedSystem). So flipping a switch only needs the lanes that
     /// carry that feature's data to be built, or sent to path-finding, once more:
     ///
-    ///   - Lane Connectors, Priority Signs, Junction Restrictions (U-turn and lane-change
-    ///     rules): the junctions that have them are rebuilt;
+    ///   - Lane Connectors, Priority Signs, Junction Restrictions (U-turn, lane-change and
+    ///     blocked-junction rules): the junctions that have them are rebuilt;
     ///   - Speed Limits: the edges that have them, with the junctions at their ends;
     ///   - Parking Restrictions: the banned sides' parking lanes are recalculated;
-    ///   - Vehicle Restrictions: the restricted lane groups go to path-finding again.
-    /// Turn on red needs nothing: TurnOnRedSystem runs, or does not, on the next step.
+    ///   - Vehicle Restrictions: the restricted lane groups go to path-finding again;
+    ///   - Timed Traffic Lights: the level crossings with a program are rebuilt. Their pedestrian
+    ///     crossings have lights only while the feature is on (CustomLaneSystem.LevelCrossing.cs),
+    ///     and the game's cycle, which takes any other junction back by itself
+    ///     (TrafficLightProgramSystem), rests at a level crossing until the next train.
+    /// Turn on red needs nothing: TurnOnRedSystem runs, or does not, on the next step. Nor do
+    /// train signals and road signs: TrainSignalSystem and RoadSignSystem look at the switch
+    /// themselves.
     ///
     /// Modification1, so what is tagged here is rebuilt in the same frame. Watches
     /// CitySettingsSystem.Version; a change that comes with a load (Generation) is taken
-    /// over without rebuilding, because a saved city's lanes already match its switches.
+    /// over without rebuilding, because a saved city's lanes already match its switches. Only the
+    /// level crossings with a program are rebuilt then: whether their pedestrian crossings have
+    /// lights also depends on who runs the lights (ModConflicts.ProgramsStoodDown), and the other
+    /// mod may have been there when the city was saved and be gone now.
     /// </summary>
     public partial class CityFeatureSystem : GameSystemBase
     {
@@ -97,6 +119,7 @@ namespace TrafficLanesMarkings.Systems.City
         private EntityQuery _speedQuery;
         private EntityQuery _parkingQuery;
         private EntityQuery _vehicleQuery;
+        private EntityQuery _programQuery;
         private int _seenVersion;
         private int _seenGeneration;
         private uint _seenOff;
@@ -110,6 +133,7 @@ namespace TrafficLanesMarkings.Systems.City
             _speedQuery = Carriers<Edge, SpeedLimit>();
             _parkingQuery = Carriers<Edge, ParkingBan>();
             _vehicleQuery = Carriers<Edge, VehicleRestriction>();
+            _programQuery = Carriers<Node, TrafficLightProgram>();
         }
 
         private EntityQuery Carriers<TNet, TData>()
@@ -133,6 +157,8 @@ namespace TrafficLanesMarkings.Systems.City
             {
                 _seenGeneration = generation;
                 _seenOff = off;
+                // Not in the city that is being left.
+                if (CitySettingsSystem.HasCity) RebuildLevelCrossings();
                 return;
             }
             uint changed = off ^ _seenOff;
@@ -174,11 +200,27 @@ namespace TrafficLanesMarkings.Systems.City
                     for (int i = 0; i < edges.Length; i++) VehicleRestrictionUtils.Refresh(EntityManager, edges[i]);
                     return edges.Length;
                 }
+                case Feature.TimedTrafficLights: return RebuildLevelCrossings();
             }
             return 0;
         }
 
-        /// <summary><paramref name="lanesOnly"/>: only junctions whose rules change the lanes
+        /// <summary>Those with a program.</summary>
+        private int RebuildLevelCrossings()
+        {
+            int count = 0;
+            using var nodes = _programQuery.ToEntityArray(Allocator.Temp);
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                if (!TrafficLightProgramUtils.IsLevelCrossing(EntityManager, nodes[i])) continue;
+                TrafficLightProgramUtils.RebuildLevelCrossing(EntityManager, nodes[i]);
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary><paramref name="lanesOnly"/>: only junctions whose rules change the lanes or
+        /// their flags
         /// (a junction with nothing but turn on red is not rebuilt).</summary>
         private int RebuildJunctions(EntityQuery query, bool lanesOnly)
         {
@@ -200,7 +242,7 @@ namespace TrafficLanesMarkings.Systems.City
             var rules = EntityManager.GetBuffer<JunctionRule>(node, isReadOnly: true);
             for (int i = 0; i < rules.Length; i++)
             {
-                if ((rules[i].flags & JunctionRuleFlags.Lanes) != 0) return true;
+                if ((rules[i].flags & (JunctionRuleFlags.Lanes | JunctionRuleFlags.EnterBlocked)) != 0) return true;
             }
             return false;
         }

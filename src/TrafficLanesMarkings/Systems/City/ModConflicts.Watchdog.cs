@@ -118,10 +118,13 @@ namespace TrafficLanesMarkings.Systems.City
                     ForeignPatches.FindHarmony();
                 }
                 StandDownTownRoadLane();
+                SettleCarNavigation();
                 CheckSwitches();
                 if (patches) CheckPatches();
                 SettleLights();
-                KeepLights();
+                FollowLightsChoice();
+                SettleShapes();
+                FollowShapesChoice();
                 ShowNextChoice();
             }
             catch (Exception e)
@@ -275,6 +278,27 @@ namespace TrafficLanesMarkings.Systems.City
                 if ((lookalike.isBuilder || (switchedOff && lookalike.inPhase)) && lookalike.system.Enabled) return lookalike.system;
             }
             return job.vanilla.Enabled ? job.vanilla : null;
+        }
+
+        /// <summary>The name of the mod that does a job TLM does not do; empty when it is the game's
+        /// own system. A proven builder or the game's system comes first, then the mod the job was
+        /// left to; one that only has the name and the phase (<see cref="FindBuilder"/>) is the
+        /// last guess.</summary>
+        public static string OtherBuilder(Job which)
+        {
+            for (int i = 0; i < s_Jobs.Count; i++)
+            {
+                Replacement job = s_Jobs[i];
+                if (job.job != which) continue;
+                ComponentSystemBase other = FindBuilder(job, false);
+                if (other == job.vanilla) return "";
+                if (other == null && job.leftTo != null) return job.leftTo;
+                other ??= FindBuilder(job, true);
+                return other != null ? DisplayName(other.GetType().Assembly) : Lookup("OtherMod");
+            }
+            // Never claimed: a hidden setting leaves it to the game, or to the known mod that
+            // builds the lanes itself.
+            return which == Job.Lanes && StopLaneSystem ? s_LaneModName : "";
         }
 
         // TLM stood down for a system that is off now as well.

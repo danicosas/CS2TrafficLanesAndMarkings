@@ -10,5 +10,8 @@ namespace TrafficLanesMarkings.Systems.Tool
         // vertex; clicking the start vertex with 3+ placed closes and commits the area.
         // Right-click removes the last vertex, or leaves the mode if there is none. Esc cancels.
         AreaSelecting,
+        // Entered from NodeSelected via the symbol hotkey or the panel button. A click on a lane
+        // places the symbol or text picked in the panel; the state stays for the next one.
+        PlacingSymbol,
     }
 }

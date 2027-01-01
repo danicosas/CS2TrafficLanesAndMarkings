@@ -1,3 +1,5 @@
+using System;
+using System.Reflection;
 using Game;
 using Game.Common;
 using Game.Pathfind;
@@ -27,11 +29,13 @@ namespace TrafficLanesMarkings.Systems.Lanes
     /// element no longer exists and marks it obsolete; the vehicle's own AI then asks for a new
     /// route, exactly as it does when a road is bulldozed under its route.
     ///
-    /// When another mod runs its own copy of CarNavigationSystem, registered before the game's,
-    /// the order of this guard and that copy is mod load order. After the copy the guard still
-    /// does no harm, but the vehicles the copy handled in that step are not covered.
-    ///
     /// Mod.cs registers it before CarNavigationSystem in GameSimulation and LoadSimulation.
+    ///
+    /// When another mod runs its own copy of CarNavigationSystem, registered before the game's as
+    /// well, the order of this guard and that copy is mod load order (UpdateSystem.Refresh sorts
+    /// both by the moment they were registered). With the other mod first the copy would run
+    /// before the guard and put cars on destroyed lanes. So <see cref="CoverCopy"/> puts a guard
+    /// before the copy itself, which holds in either order.
     /// </summary>
     public partial class StalePathGuardSystem : GameSystemBase
     {
@@ -42,6 +46,21 @@ namespace TrafficLanesMarkings.Systems.Lanes
         private NativeReference<int> _dropped;
         private JobHandle _lastJob;
         private int _reported;
+
+        /// <summary>Puts a guard right before another mod's copy of CarNavigationSystem, and
+        /// switches this one off when the game's own system is off: it has nothing left to guard.
+        /// The copy's type is only known at run time, hence the reflection on the game's public
+        /// UpdateBefore.</summary>
+        public static void CoverCopy(World world, ComponentSystemBase copy)
+        {
+            var updateSystem = world.GetOrCreateSystemManaged<UpdateSystem>();
+            MethodInfo updateBefore = Array.Find(typeof(UpdateSystem).GetMethods(), method => method.Name == "UpdateBefore" && method.GetGenericArguments().Length == 2)
+                .MakeGenericMethod(typeof(StalePathGuardBeforeCopySystem), copy.GetType());
+            updateBefore.Invoke(updateSystem, new object[] { SystemUpdatePhase.GameSimulation });
+            updateBefore.Invoke(updateSystem, new object[] { SystemUpdatePhase.LoadSimulation });
+            if (!world.GetOrCreateSystemManaged<CarNavigationSystem>().Enabled)
+                world.GetOrCreateSystemManaged<StalePathGuardSystem>().Enabled = false;
+        }
 
         protected override void OnCreate()
         {
@@ -124,5 +143,15 @@ namespace TrafficLanesMarkings.Systems.Lanes
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// The same guard, for another mod's copy of CarNavigationSystem
+    /// (<see cref="StalePathGuardSystem.CoverCopy"/>). A system of its own, because one system
+    /// registered in two places waits on the main thread, at its second turn, for the job of its
+    /// first (SystemState.BeforeOnUpdate).
+    /// </summary>
+    public partial class StalePathGuardBeforeCopySystem : StalePathGuardSystem
+    {
     }
 }

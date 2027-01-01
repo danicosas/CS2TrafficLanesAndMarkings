@@ -49,19 +49,17 @@ namespace TrafficLanesMarkings.Systems.Emission
 
         // styleId to SurfacePrefab name. styleId is saved with each area, so slots are never
         // renumbered: a retired slot keeps an empty name (never resolves, spawns concrete, hidden
-        // from the UI). G87 slots fall back to concrete when the pack is not installed.
-        //
-        // Render order: the G87 junction box (priority 4, all layers) draws over road markings,
-        // G87 stripes (Roads layer, priority -10) draw on roads but under markings.
+        // from the UI).
         private static readonly string[] kStyleSurfaceNames = new[]
         {
             "Concrete Surface 01",                                                                              // 0 Solid
-            "G87 UK Road Markings Misc G87 UK Junction Box Surface",                                             // 1 Junction Box (over markings)
-            "G87 Road Markings SC Misc G87 Stripes 1to1 30cm Surface",                                           // 2 White Stripes dense
-            "G87 Road Markings SC Misc G87 Stripes 2to1 60cm Surface",                                           // 3 White Stripes sparse
-            "G87 Road Markings SC Misc G87 Stripes 1to1 30cm Yellow Surface",                                    // 4 Yellow Stripes dense
-            "G87 UK Road Markings Misc G87 CS2 Green Bike Lane UM Surface",                                      // 5 Green bike
-            "G87 UK Road Markings Misc G87 CS2 Red Bus Lane UM Surface",                                         // 6 Red bus
+            // TLM's own looks, made from the mod's pictures.
+            FillSurfaces.kJunctionBox,                                                                           // 1 Junction Box
+            FillSurfaces.kWhiteStripesDense,                                                                     // 2 White Stripes dense
+            FillSurfaces.kWhiteStripesSparse,                                                                    // 3 White Stripes sparse
+            FillSurfaces.kYellowStripesDense,                                                                    // 4 Yellow Stripes dense
+            FillSurfaces.kGreenBikeLane,                                                                         // 5 Green bike
+            FillSurfaces.kRedBusLane,                                                                            // 6 Red bus
             "",                                                                                                  // 7 (reserved: Grass)
             "",                                                                                                  // 8 (reserved: Grass, dark)
             "",                                                                                                  // 9 (reserved: Sand)
@@ -69,8 +67,8 @@ namespace TrafficLanesMarkings.Systems.Emission
             "",                                                                                                  // 11 (reserved: Tiles 1)
             "",                                                                                                  // 12 (reserved: Tiles 2)
             "",                                                                                                  // 13 (reserved: Tiles 3)
-            "G87 Vanilla Asphalt Pavement G87 VA Surface URM Surface",                                           // 14 Asphalt patch (layer=Terrain,Roads)
-            // Registered at runtime by VanillaSurfaceLateClone.
+            FillSurfaces.kAsphalt,                                                                               // 14 Asphalt
+            // Copies of the game's surfaces.
             VanillaSurfaceLateClone.kCloneGrass,                                                                 // 15 Grass
             "",                                                                                                  // 16 (reserved: Grass variant B)
             VanillaSurfaceLateClone.kCloneGrassDark,                                                             // 17 Grass, dark
@@ -100,7 +98,7 @@ namespace TrafficLanesMarkings.Systems.Emission
             return kStyleSolidConcrete;
         }
 
-        // Resolved lazily: G87 surfaces appear some seconds after load. Entity.Null means retry.
+        // Resolved lazily: TLM's surfaces are added some time after the start. Entity.Null means retry.
         private Entity[] _stylePrefabEntities = new Entity[kStyleCount];
 
         // Unresolved-style report, see TryResolveAllStyles. Surface prefabs keep importing for
@@ -198,8 +196,8 @@ namespace TrafficLanesMarkings.Systems.Emission
 
             if (_orphanSweepPending)
             {
-                // Wait for the full style set so G87 orphans are recognised too, but not
-                // forever: G87 may not be installed.
+                // Wait for the full style set so orphans of every style are recognised, but not
+                // forever: a surface that could not be made never comes.
                 if (!AnyStyleMissing() || --_orphanSweepPatience <= 0)
                 {
                     _orphanSweepPending = false;
@@ -231,8 +229,9 @@ namespace TrafficLanesMarkings.Systems.Emission
                         if (pd.areaIndex < 0 || pd.areaIndex >= areas.Length) continue;
                         var ad = areas[pd.areaIndex];
                         if (!ad.visible) continue;
-                        // Stripe, grid and chevron fills are painted as lines instead.
-                        if (MarkingFillEmissionSystem.IsLineFill(ad.fillKind)) continue;
+                        // Stripe, grid and chevron fills are painted as lines instead, and a raised
+                        // island is drawn as a block (IslandRenderSystem).
+                        if (MarkingFillEmissionSystem.IsLineFill(ad.fillKind) || ad.fillKind == MarkingFillKind.Island) continue;
                         var key = (node, pd.areaIndex, pd.pieceIndex);
                         wanted.Add(key);
                         wantedStyle[key] = ad.styleId;
@@ -338,7 +337,8 @@ namespace TrafficLanesMarkings.Systems.Emission
         /// An untagged area counts as ours when its prefab is one of our style surfaces and at
         /// least 60% of its nodes lie within 0.7 m of our piece outlines (the tolerance covers
         /// outline changes at sharp tips). A player-placed surface of the same prefab does not
-        /// follow our outlines.</summary>
+        /// follow our outlines. Copies on a surface TLM no longer draws with (the ones from asset
+        /// packs, before TLM had its own fill looks) are not recognised.</summary>
         private void SweepOrphanFills()
         {
             var ringPoints = new List<float3>(256);
@@ -416,8 +416,8 @@ namespace TrafficLanesMarkings.Systems.Emission
         {
             if (!AnyStyleMissing()) return;
 
-            // Surface prefabs keep arriving for minutes after a load; matching names only makes
-            // sense when their number changed.
+            // Surface prefabs, those of other mods too, keep arriving for minutes after a load;
+            // matching names only makes sense when their number changed.
             int surfaceCount = _surfacePrefabs.CalculateEntityCount();
             float now = UnityEngine.Time.realtimeSinceStartup;
             if (surfaceCount != _scannedSurfaceCount)
@@ -428,15 +428,13 @@ namespace TrafficLanesMarkings.Systems.Emission
                 return;
             }
 
-            // G87 updates have renamed their surface prefabs before, which silently breaks the
-            // exact-name match and turns every fill into concrete. Once the import has settled
-            // with a style still missing, log the missing styles and the runtime names of all G87
-            // surfaces, which is exactly what kStyleSurfaceNames needs. Only once per settled
-            // count: logging on every change during the long import floods the log and gets the
-            // mod flagged by Skyve.
+            // A missing surface silently turns its fills into concrete, so once the import has
+            // settled with a style still missing, log which ones. Only once per settled count:
+            // logging on every change during the long import floods the log and gets the mod
+            // flagged by Skyve.
             if (now - _surfaceCountChangedAt < kSurfaceSettleSeconds || surfaceCount == _lastSurfaceDumpCount) return;
             _lastSurfaceDumpCount = surfaceCount;
-            LogMissingStyles();
+            LogMissingStyles(surfaceCount);
         }
 
         private void MatchStylePrefabs()
@@ -463,22 +461,13 @@ namespace TrafficLanesMarkings.Systems.Emission
             }
         }
 
-        private void LogMissingStyles()
+        private void LogMissingStyles(int surfaceCount)
         {
-            using var ents = _surfacePrefabs.ToEntityArray(Allocator.Temp);
             var report = new System.Text.StringBuilder("[area-emission] style resolve incomplete after surface import settled — missing:");
             for (int i = 0; i < kStyleCount; i++)
                 if (IsStyleEnabled(i) && _stylePrefabEntities[i] == Entity.Null)
                     report.Append(' ').Append(i).Append(" '").Append(kStyleSurfaceNames[i]).Append("';");
-            int g87Count = 0;
-            for (int i = 0; i < ents.Length; i++)
-            {
-                if (!_prefabSystem.TryGetPrefab<PrefabBase>(ents[i], out var pb) || pb == null) continue;
-                if (!pb.name.Contains("G87")) continue;
-                g87Count++;
-                report.AppendLine().Append("  G87 surface present: '").Append(pb.name).Append('\'');
-            }
-            report.AppendLine().Append("  ").Append(ents.Length).Append(" surface prefab(s) total, ").Append(g87Count).Append(" G87 among them");
+            report.Append(" (").Append(surfaceCount).Append(" surface prefabs in total)");
             log.Info(report.ToString());
         }
 
@@ -487,7 +476,7 @@ namespace TrafficLanesMarkings.Systems.Emission
             int s = (styleId >= 0 && styleId < kStyleCount) ? styleId : kStyleSolidConcrete;
             var e = _stylePrefabEntities[s];
             if (e == Entity.Null && s != kStyleSolidConcrete && IsStyleEnabled(s) && _fallbackWarned.Add(s))
-                log.Warn($"[area-emission] style {s} '{kStyleSurfaceNames[s]}' unresolved — spawning as concrete (self-corrects once the prefab loads; stays concrete if its pack is missing)");
+                log.Warn($"[area-emission] style {s} '{kStyleSurfaceNames[s]}' unresolved — spawning as concrete (self-corrects once the prefab loads)");
             return e != Entity.Null ? e : solidFallback;
         }
 

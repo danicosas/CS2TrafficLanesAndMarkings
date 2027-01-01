@@ -5,6 +5,7 @@ using System.Text;
 using Colossal.PSI.Environment;
 using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
+using TrafficLanesMarkings.Geometry;
 
 namespace TrafficLanesMarkings.Utilities
 {
@@ -34,19 +35,38 @@ namespace TrafficLanesMarkings.Utilities
     ///   hide 0|1                                    the "hide the game's markings" switch
     ///   heading x z                                 road: the direction it ran on the map
     ///   row start|end metres                        road: one per row of dots, start to end
-    ///   line DOT DOT style curvature
+    ///   line DOT DOT style curvature [LOOK]         LOOK, also below: colour, width and settings of
+    ///                                               the style (LineLooks.ToText); not there when
+    ///                                               the line looks as its style
     ///   part line tStart tEnd visible style         a part of a line, by the line's number
-    ///   fill style visible kind angle spacing lineStyle
-    ///   vertex dot DOT edge                         the vertices of the fill above, in order:
+    ///   fill style visible kind angle spacing lineStyle [surface height kerb radius]
+    ///                                               the last four for a raised island (kind 4), in
+    ///                                               metres; a version of the mod without islands
+    ///                                               paints a surface in its place
+    ///   vertex dot DOT edge                         the vertices of the fill above, in order, each
+    ///                                               with its AreaEdgeKind (Arc: version 2):
     ///   vertex corner road L|R edge                 on a dot, on a kerb corner, or on a
     ///   vertex crossing packed edge                 crossing of two lines
     ///   offset DOT metres                           a moved dot
-    ///   approach road flags                         junction: a road's crosswalk paint switch
-    ///   gameline lateralMetres mode style           road: the choice for one of the game's lines
+    ///   symbol road lane away|towards start|end metres kind colour TEXT
+    ///                                               version 2: a symbol or text on a lane: the road
+    ///                                               (a road's copy: 0), the lane's place on it from
+    ///                                               the left, whether its traffic leaves the junction
+    ///                                               (a road's copy: runs the road's way), the end the
+    ///                                               metres are counted from (a junction's: start), and
+    ///                                               the text, which may be missing
+    ///   approach road flags crosswalk               junction: a road's crosswalk: 1 for flags when
+    ///                                               it has no paint, and its CrosswalkStyle (not
+    ///                                               in older files: the game's own)
+    ///   gameline lateralMetres mode style [LOOK]    road: the choice for one of the game's lines
+    /// Markings without symbols and arcs are written as version 1, which the versions of the mod
+    /// before them read.
     /// </summary>
     public static class MarkingPresetFile
     {
-        public const int kFileVersion = 1;
+        public const int kFileVersion = 2;
+        // The highest version without symbols and arcs.
+        private const int kPlainVersion = 1;
         public const string kExtension = ".marking-preset.txt";
         /// <summary>Longest name a preset is saved under.</summary>
         public const int kMaxNameLength = 48;
@@ -103,6 +123,11 @@ namespace TrafficLanesMarkings.Utilities
 
         private static char B(bool value) => value ? '1' : '0';
 
+        /// <summary>What comes after a style: nothing, or a space and the look.</summary>
+        private static string AfterStyle(MarkingLineLook look) => look.IsDefault ? "" : " " + LineLooks.ToText(look);
+
+        private static MarkingLineLook Look(string[] t, int at) => t.Length > at ? LineLooks.Parse(t[at]) : default;
+
         private static StringBuilder Add(StringBuilder text, MarkingDotKey dot)
             => text.Append(' ').Append(N(dot.road)).Append(' ').Append(N((int)dot.row)).Append(' ').Append(N(dot.ordinal));
 
@@ -110,12 +135,17 @@ namespace TrafficLanesMarkings.Utilities
         {
             var text = new StringBuilder();
             text.Append(kHeader).Append('\n');
-            text.Append("version ").Append(N(kFileVersion)).Append('\n');
+            text.Append("version ").Append(N(IsPlain(markings) ? kPlainVersion : kFileVersion)).Append('\n');
             text.Append("kind ").Append(markings.isRoad ? "road" : "junction").Append('\n');
             AppendRecords(text, markings);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllText(path, text.ToString(), new UTF8Encoding(false));
         }
+
+        /// <summary>Whether the versions of the mod before symbols and arcs can read the records of
+        /// these markings.</summary>
+        internal static bool IsPlain(MarkingClipboard markings)
+            => markings.symbols.Count == 0 && !markings.vertices.Exists(vertex => vertex.edgeToNext == AreaEdgeKind.Arc);
 
         /// <summary>The records of one junction's or road's markings, from "hide" on: all of a
         /// preset file after its three header lines. The export of a city's markings
@@ -132,7 +162,8 @@ namespace TrafficLanesMarkings.Utilities
             for (int i = 0; i < markings.lines.Count; i++)
             {
                 var line = markings.lines[i];
-                Add(Add(text.Append("line"), line.a), line.b).Append(' ').Append(N(line.style)).Append(' ').Append(F(line.curvature)).Append('\n');
+                Add(Add(text.Append("line"), line.a), line.b).Append(' ').Append(N(line.style)).Append(' ').Append(F(line.curvature))
+                    .Append(AfterStyle(line.look)).Append('\n');
             }
             for (int i = 0; i < markings.segments.Count; i++)
             {
@@ -144,7 +175,13 @@ namespace TrafficLanesMarkings.Utilities
             {
                 var area = markings.areas[a];
                 text.Append("fill ").Append(N(area.styleId)).Append(' ').Append(B(area.visible)).Append(' ').Append(N((int)area.fillKind))
-                    .Append(' ').Append(F(area.fillAngleDeg)).Append(' ').Append(F(area.fillSpacingM)).Append(' ').Append(N(area.fillLineStyle)).Append('\n');
+                    .Append(' ').Append(F(area.fillAngleDeg)).Append(' ').Append(F(area.fillSpacingM)).Append(' ').Append(N(area.fillLineStyle));
+                if (area.fillKind == MarkingFillKind.Island)
+                {
+                    text.Append(' ').Append(N((int)area.islandSurface)).Append(' ').Append(F(area.islandHeightM))
+                        .Append(' ').Append(F(area.kerbWidthM)).Append(' ').Append(F(area.cornerRadiusM));
+                }
+                text.Append('\n');
                 for (int v = 0; v < area.vertexCount; v++)
                 {
                     var vertex = markings.vertices[area.firstVertex + v];
@@ -170,12 +207,23 @@ namespace TrafficLanesMarkings.Utilities
             }
             for (int i = 0; i < markings.offsets.Count; i++)
                 Add(text.Append("offset"), markings.offsets[i].dot).Append(' ').Append(F(markings.offsets[i].offsetM)).Append('\n');
+            for (int i = 0; i < markings.symbols.Count; i++)
+            {
+                var symbol = markings.symbols[i];
+                text.Append("symbol ").Append(N(symbol.road)).Append(' ').Append(N(symbol.lane)).Append(symbol.onward ? " away " : " towards ")
+                    .Append(symbol.fromEnd ? "end " : "start ").Append(F(symbol.distanceM)).Append(' ').Append(N((int)symbol.kind))
+                    .Append(' ').Append(N((int)symbol.colour));
+                if (!string.IsNullOrEmpty(symbol.text)) text.Append(' ').Append(symbol.text);
+                text.Append('\n');
+            }
             for (int i = 0; i < markings.approaches.Count; i++)
-                text.Append("approach ").Append(N(markings.approaches[i].road)).Append(' ').Append(N((int)markings.approaches[i].flags)).Append('\n');
+                text.Append("approach ").Append(N(markings.approaches[i].road)).Append(' ').Append(N((int)markings.approaches[i].flags))
+                    .Append(' ').Append(N((int)markings.approaches[i].crosswalk)).Append('\n');
             for (int i = 0; i < markings.edgeLines.Count; i++)
             {
                 var choice = markings.edgeLines[i];
-                text.Append("gameline ").Append(F(choice.lateralM)).Append(' ').Append(N((int)choice.mode)).Append(' ').Append(N(choice.style)).Append('\n');
+                text.Append("gameline ").Append(F(choice.lateralM)).Append(' ').Append(N((int)choice.mode)).Append(' ').Append(N(choice.style))
+                    .Append(AfterStyle(choice.look)).Append('\n');
             }
         }
 
@@ -209,7 +257,7 @@ namespace TrafficLanesMarkings.Utilities
         private static AreaEdgeKind EdgeKind(string token)
         {
             byte kind = Y(token);
-            if (kind > (byte)AreaEdgeKind.LineBezier) throw new FormatException();
+            if (kind > (byte)AreaEdgeKind.Arc) throw new FormatException();
             return (AreaEdgeKind)kind;
         }
 
@@ -270,7 +318,7 @@ namespace TrafficLanesMarkings.Utilities
                     data.rows.Add(new MarkingClipboard.Row { fromEnd = t[1] == "end", distanceM = math.max(0f, P(t[2])) });
                     break;
                 case "line":
-                    data.lines.Add(new MarkingClipboard.Line { a = Dot(t, 1), b = Dot(t, 4), style = I(t[7]), curvature = P(t[8]) });
+                    data.lines.Add(new MarkingClipboard.Line { a = Dot(t, 1), b = Dot(t, 4), style = I(t[7]), curvature = P(t[8]), look = Look(t, 9) });
                     break;
                 case "part":
                     data.segments.Add(new MarkingSegment
@@ -283,7 +331,7 @@ namespace TrafficLanesMarkings.Utilities
                     });
                     break;
                 case "fill":
-                    data.areas.Add(new MarkingArea
+                    var fill = new MarkingArea
                     {
                         styleId = I(t[1]),
                         visible = L(t[2]),
@@ -294,7 +342,9 @@ namespace TrafficLanesMarkings.Utilities
                         fillAngleDeg = P(t[4]),
                         fillSpacingM = math.clamp(P(t[5]), MarkingArea.kMinFillSpacingM, MarkingArea.kMaxFillSpacingM),
                         fillLineStyle = I(t[6]),
-                    });
+                    };
+                    if (fill.fillKind == MarkingFillKind.Island) fill.SetIsland((IslandSurface)Y(t[7]), P(t[8]), P(t[9]), P(t[10]));
+                    data.areas.Add(fill);
                     break;
                 case "vertex":
                     if (data.areas.Count == 0) throw new FormatException();
@@ -333,13 +383,34 @@ namespace TrafficLanesMarkings.Utilities
                         offsetM = math.clamp(P(t[4]), -MarkingPointOffset.kMaxOffsetM, MarkingPointOffset.kMaxOffsetM),
                     });
                     break;
+                case "symbol":
+                    if ((t[3] != "away" && t[3] != "towards") || (t[4] != "start" && t[4] != "end")) throw new FormatException();
+                    var kind = (RoadSymbolKind)Y(t[6]);
+                    data.symbols.Add(new MarkingClipboard.Symbol
+                    {
+                        road = I(t[1]),
+                        lane = I(t[2]),
+                        onward = t[3] == "away",
+                        fromEnd = data.isRoad && t[4] == "end",
+                        distanceM = math.max(0f, P(t[5])),
+                        kind = kind,
+                        colour = (RoadSymbolColour)Y(t[7]),
+                        // Its words were split at the spaces.
+                        text = RoadSymbolLayout.CleanText(kind, string.Join(" ", t, 8, t.Length - 8)),
+                    });
+                    break;
                 case "approach":
                     if (data.isRoad) throw new FormatException();
-                    data.approaches.Add(new MarkingClipboard.Approach { road = I(t[1]), flags = (MarkingApproachFlags)Y(t[2]) });
+                    data.approaches.Add(new MarkingClipboard.Approach
+                    {
+                        road = I(t[1]),
+                        flags = (MarkingApproachFlags)Y(t[2]),
+                        crosswalk = t.Length > 3 ? (CrosswalkStyle)Y(t[3]) : CrosswalkStyle.GamePaint,
+                    });
                     break;
                 case "gameline":
                     if (!data.isRoad) throw new FormatException();
-                    data.edgeLines.Add(new MarkingClipboard.EdgeLine { lateralM = P(t[1]), mode = (MarkingEdgeLineMode)Y(t[2]), style = I(t[3]) });
+                    data.edgeLines.Add(new MarkingClipboard.EdgeLine { lateralM = P(t[1]), mode = (MarkingEdgeLineMode)Y(t[2]), style = I(t[3]), look = Look(t, 4) });
                     break;
                 default:
                     throw new FormatException();

@@ -7,21 +7,20 @@ using Game.Modding;
 using Game.SceneFlow;
 using Game.Settings;
 using Game.UI;
+using TrafficLanesMarkings.Systems.Prefabs;
 using TrafficLanesMarkings.Systems.Tool;
 using TrafficLanesMarkings.Systems.Topology;
 
 namespace TrafficLanesMarkings
 {
     /// <summary>
-    /// Mod settings: an on/off switch and a mesh style (vanilla or G87) per automatic feature,
-    /// segment-splitting thresholds for the marking editor, and keybinds. Each clone system reads
-    /// its style when it builds prefabs; G87 options fall back to vanilla when the G87 Road
-    /// Markings mod isn't loaded. Style changes need a game restart (see the note above the
-    /// keybind group).
+    /// Mod settings: an on/off switch and a mesh style (vanilla or one of TLM's own) per
+    /// automatic feature, segment-splitting thresholds for the marking editor, and keybinds. The
+    /// options of the automatic lines apply at once (Systems/Emission/AutoLineSystem.cs).
     /// </summary>
     [FileLocation(nameof(TrafficLanesMarkings))]
-    [SettingsUIGroupOrder(kEdgeGroup, kParkingGroup, kAutoMarkingsGroup, kSegmentGroup, kSegmentDevGroup, kInterfaceGroup, kOverlayGroup, kOtherModsGroup, kMaintenanceGroup, kKeybindGroup)]
-    [SettingsUIShowGroupName(kEdgeGroup, kParkingGroup, kAutoMarkingsGroup, kSegmentGroup, kSegmentDevGroup, kInterfaceGroup, kOverlayGroup, kOtherModsGroup, kMaintenanceGroup, kKeybindGroup)]
+    [SettingsUIGroupOrder(kEdgeGroup, kParkingGroup, kAutoMarkingsGroup, kRoadsGroup, kTrafficLightsGroup, kSignsGroup, kSegmentGroup, kSegmentDevGroup, kInterfaceGroup, kOverlayGroup, kOtherModsGroup, kMaintenanceGroup, kKeybindGroup)]
+    [SettingsUIShowGroupName(kEdgeGroup, kParkingGroup, kAutoMarkingsGroup, kRoadsGroup, kTrafficLightsGroup, kSignsGroup, kSegmentGroup, kSegmentDevGroup, kInterfaceGroup, kOverlayGroup, kOtherModsGroup, kMaintenanceGroup, kKeybindGroup)]
     [SettingsUIKeyboardAction(ToggleToolbox, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ToggleMarkingTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ToggleTrafficLightTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
@@ -36,6 +35,10 @@ namespace TrafficLanesMarkings
     [SettingsUIKeyboardAction(ToggleTimedTrafficLightTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ToggleAdjustRoadsTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(ToggleEditNetworkTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(ToggleJunctionShapeTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(ToggleRoadDressingTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(ToggleRoundaboutTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(ToggleTrainSignalTool, Usages.kDefaultUsage, Usages.kEditorUsage, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(SpeedLimitUp, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(SpeedLimitDown, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(SpeedLimitUnlimited, Usages.kToolUsage)]
@@ -47,6 +50,8 @@ namespace TrafficLanesMarkings
     [SettingsUIKeyboardAction(CycleAreaStyle, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(CopyMarkings, Usages.kToolUsage)]
     [SettingsUIKeyboardAction(PasteMarkings, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(EnterSymbolMode, Usages.kToolUsage)]
+    [SettingsUIKeyboardAction(ToggleUndergroundView, Usages.kToolUsage)]
     // The class name must be unique among all installed mods: ApplyAndSave() calls
     // AssetDatabase.SaveSpecificSetting(GetType().Name), which matches settings by bare type name
     // across every mod and takes the first hit. With the template name "Setting" and another
@@ -58,6 +63,9 @@ namespace TrafficLanesMarkings
         public const string kEdgeGroup = "EdgeLine";
         public const string kParkingGroup = "ParkingMarkings";
         public const string kAutoMarkingsGroup = "AutoMarkings";
+        public const string kRoadsGroup = "Roads";
+        public const string kTrafficLightsGroup = "TrafficLights";
+        public const string kSignsGroup = "Signs";
         public const string kSegmentGroup = "SegmentSplit";
         public const string kSegmentDevGroup = "SegmentSplitDev";
         public const string kInterfaceGroup = "Interface";
@@ -84,6 +92,10 @@ namespace TrafficLanesMarkings
         public const string ToggleTimedTrafficLightTool = "ToggleTimedTrafficLightTool";
         public const string ToggleAdjustRoadsTool = "ToggleAdjustRoadsTool";
         public const string ToggleEditNetworkTool = "ToggleEditNetworkTool";
+        public const string ToggleJunctionShapeTool = "ToggleJunctionShapeTool";
+        public const string ToggleRoadDressingTool = "ToggleRoadDressingTool";
+        public const string ToggleRoundaboutTool = "ToggleRoundaboutTool";
+        public const string ToggleTrainSignalTool = "ToggleTrainSignalTool";
 
         // Speed Limits: step the picked speed up or down, or pick "no limit".
         // Usages.kToolUsage; the tool enables them only while it is active.
@@ -118,6 +130,14 @@ namespace TrafficLanesMarkings
         // selected junction. Usages.kToolUsage; the tool enables them only while it is active.
         public const string CopyMarkings = "CopyMarkings";
         public const string PasteMarkings = "PasteMarkings";
+
+        // Marking tool: starts or ends placing symbols and texts on lanes. Usages.kToolUsage; the
+        // tool enables it only while it is active.
+        public const string EnterSymbolMode = "EnterSymbolMode";
+
+        // Every tool: switches between the surface and the underground view (UndergroundViewKey).
+        // Usages.kToolUsage; a tool enables it only while it is active.
+        public const string ToggleUndergroundView = "ToggleUndergroundView";
 
         public TLMSetting(IMod mod) : base(mod) { }
 
@@ -190,8 +210,6 @@ namespace TrafficLanesMarkings
 
         [SettingsUISection(kSection, kParkingGroup)]
         [SettingsUIDisableByCondition(typeof(TLMSetting), nameof(IsParkingDisabled))]
-        // G87 is a dependency of the mod, so the G87 dashed decal is the default. Without G87,
-        // ParkingLineCloneSystem falls back to the vanilla dense dashed mesh.
         public ParkingLineStyleEnum ParkingLineStyle { get; set; } = ParkingLineStyleEnum.WhiteDashed_G87;
 
         [SettingsUISection(kSection, kParkingGroup)]
@@ -204,9 +222,40 @@ namespace TrafficLanesMarkings
         [SettingsUISection(kSection, kAutoMarkingsGroup)]
         public bool AutoMarkingsEnabled { get; set; } = true;
 
-        // Segment-splitting thresholds for MarkingTopologySystem. Unlike the styles above, these
-        // need no restart: a junction re-segments the next time its lines change, and every
-        // junction re-segments on save load because the topology hash isn't saved.
+        // The road types with a center turn lane in the game's road menu (TurnLaneRoadSystem).
+        // They exist either way, because a city that has such roads cannot do without them. Applies
+        // at once.
+        [SettingsUISection(kSection, kRoadsGroup)]
+        public bool TurnLaneRoadsEnabled { get; set; } = true;
+
+        // Arrows in front of the lamps of the traffic lights whose lanes all turn the same way
+        // (SignalArrowSystem, SignalArrowRenderSystem). Applies at once.
+        [SettingsUISection(kSection, kTrafficLightsGroup)]
+        public bool SignalArrowsEnabled { get; set; } = true;
+
+        // The signs that stand by themselves (RoadSignSystem), by kind, how many of them, how they look
+        // and how far they are drawn. All apply at once. The view distance is that of Smart Road Signs.
+        [SettingsUISection(kSection, kSignsGroup)]
+        public bool GuideSignsEnabled { get; set; } = true;
+
+        [SettingsUISection(kSection, kSignsGroup)]
+        public bool ExitSignsEnabled { get; set; } = true;
+
+        [SettingsUISection(kSection, kSignsGroup)]
+        public bool StreetNameSignsEnabled { get; set; } = true;
+
+        [SettingsUISection(kSection, kSignsGroup)]
+        public SignDensityEnum SignDensity { get; set; } = SignDensityEnum.Normal;
+
+        [SettingsUISection(kSection, kSignsGroup)]
+        public SignStyleEnum SignStyle { get; set; } = SignStyleEnum.CityTheme;
+
+        [SettingsUISlider(min = 100, max = 3000, step = 100, unit = Unit.kLength)]
+        [SettingsUISection(kSection, kSignsGroup)]
+        public int SignViewDistance { get; set; } = 1400;
+
+        // Segment-splitting thresholds for MarkingTopologySystem, which splits every drawn line
+        // again a moment after one of them changed.
         [SettingsUISlider(min = 0.2f, max = 3f, step = 0.1f, unit = Unit.kFloatSingleFraction)]
         [SettingsUISection(kSection, kSegmentGroup)]
         public float SegmentMinLengthM { get; set; } = MarkingTopologySystem.kDefaultMinSegmentLengthM;
@@ -223,13 +272,6 @@ namespace TrafficLanesMarkings
         [SettingsUISection(kSection, kSegmentDevGroup)]
         public float SegmentHitClusterM { get; set; } = MarkingTopologySystem.kDefaultHitClusterM;
 
-        // There is deliberately no runtime "reapply" button. Refreshing the clone prefabs
-        // (UpdatePrefab) while a world is live leaves existing sublanes with stale PrefabRefs, and
-        // the next SecondaryLane rebuild (any road edit, even a bulldozer hover creating Temp
-        // roads) crashes natively in a Burst job. Style changes therefore apply after a game
-        // restart, when ApplyOrUpdate runs before anything references the clones. Reloading a
-        // save is not enough: the clone prefabs live for the whole game process.
-
         // Interface.
 
         // Opacity of the icons the tools draw over the map (traffic light states and, later,
@@ -245,13 +287,55 @@ namespace TrafficLanesMarkings
         [SettingsUISection(kSection, kInterfaceGroup)]
         public int IconSize { get; set; } = 100;
 
+        // How far TLM's windows and the tool box are see-through while the pointer is not over them,
+        // in percent (windowFade in the UI's styles/interfaceStyle.tsx). At most 90, as in the first
+        // game's Traffic Manager.
+        [SettingsUISlider(min = 0, max = 90, step = 5, unit = Unit.kPercentage)]
+        [SettingsUISection(kSection, kInterfaceGroup)]
+        public int WindowTransparency { get; set; } = 0;
+
+        public const int kMinInterfaceScale = 50;
+        public const int kMaxInterfaceScale = 200;
+
+        // Size of the tool box and of TLM's windows with their text, in percent of what the game's
+        // own interface scale gives (styles/interfaceStyle.tsx). The range is that of the first
+        // game's Traffic Manager.
+        [SettingsUISlider(min = kMinInterfaceScale, max = kMaxInterfaceScale, step = 5, unit = Unit.kPercentage)]
+        [SettingsUISection(kSection, kInterfaceGroup)]
+        public int InterfaceScale { get; set; } = 100;
+
+        // The guide of a tool, shown the first time it is opened (TLMUISystem.Guide.cs).
+        [SettingsUISection(kSection, kInterfaceGroup)]
+        public bool ToolGuidesEnabled { get; set; } = true;
+
+        [SettingsUIButton]
+        [SettingsUISection(kSection, kInterfaceGroup)]
+        [SettingsUIDisableByCondition(typeof(TLMSetting), nameof(AreGuidesOff))]
+        public bool ShowToolGuidesAgain
+        {
+            set
+            {
+                Mod.log.Info("settings button: show the tool guides again");
+                SeenToolGuides = "";
+                Apply();
+            }
+        }
+
         // Speed Limits shows and picks speeds in mph instead of km/h. Display only: limits
         // are stored in metres per second.
         [SettingsUISection(kSection, kInterfaceGroup)]
         public bool SpeedUnitMph { get; set; } = false;
 
-        // Overlays: which tools keep showing what the player changed while the tool box is open
-        // and another tool, or none, is active. Off by default, as in TM:PE.
+        // Overlays: which tools keep showing what the player changed while the tool box is open,
+        // whichever tool is active. Off by default, as in TM:PE. The eye on the tool's
+        // button in the tool box flips the same switch; which belongs to which tool is in
+        // PersistentOverlays.cs.
+
+        [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentMarkings { get; set; } = false;
+
+        [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentTrafficLights { get; set; } = false;
 
         [SettingsUISection(kSection, kOverlayGroup)]
         public bool PersistentJunctionRestrictions { get; set; } = false;
@@ -272,7 +356,44 @@ namespace TrafficLanesMarkings
         public bool PersistentVehicleRestrictions { get; set; } = false;
 
         [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentManualTrafficLights { get; set; } = false;
+
+        // The timed ones.
+        [SettingsUISection(kSection, kOverlayGroup)]
         public bool PersistentTrafficLightPrograms { get; set; } = false;
+
+        [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentTrainSignals { get; set; } = false;
+
+        [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentLaneArrows { get; set; } = false;
+
+        [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentPinnedRoutes { get; set; } = false;
+
+        [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentEditNetwork { get; set; } = false;
+
+        [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentJunctionShapes { get; set; } = false;
+
+        [SettingsUISection(kSection, kOverlayGroup)]
+        public bool PersistentRoadDressing { get; set; } = false;
+
+        // PersistentTrafficLightPrograms stood for the manual lights too until they got a switch of
+        // their own; true once this settings file has been through TakeOverOldValues. Not in
+        // SetDefaults, which may run before the file is read.
+        [SettingsUIHidden]
+        public bool ManualLightsSwitchSplit { get; set; } = false;
+
+        /// <summary>Once, after the settings were read: what an older version saved keeps its
+        /// meaning.</summary>
+        public void TakeOverOldValues()
+        {
+            if (ManualLightsSwitchSplit) return;
+            ManualLightsSwitchSplit = true;
+            PersistentManualTrafficLights = PersistentTrafficLightPrograms;
+        }
 
         // Other mods.
 
@@ -282,10 +403,16 @@ namespace TrafficLanesMarkings
         [SettingsUISection(kSection, kOtherModsGroup)]
         public OtherModLanesEnum OtherModLanes { get; set; } = OtherModLanesEnum.AskMe;
 
-        // Who runs the traffic lights when another mod does it too (ModConflicts.Lights.cs). Read
-        // once per session, when every mod has loaded; an answer in the dialog counts at once.
+        // Who runs the traffic lights when another mod does it too (ModConflicts.Lights.cs). Also
+        // set by the buttons of the dialog that asks. Followed at any time, without a restart.
         [SettingsUISection(kSection, kOtherModsGroup)]
         public OtherModLightsEnum OtherModLights { get; set; } = OtherModLightsEnum.AskMe;
+
+        // Who shapes junctions when Node Controller is installed too (ModConflicts.Shapes.cs).
+        // Also set by the buttons of the dialog that asks. Followed at any time, but for giving
+        // the job back: that counts from the next start.
+        [SettingsUISection(kSection, kOtherModsGroup)]
+        public OtherModShapesEnum OtherModShapes { get; set; } = OtherModShapesEnum.AskMe;
 
         // Maintenance: one-off actions on the loaded city.
 
@@ -449,6 +576,50 @@ namespace TrafficLanesMarkings
             }
         }
 
+        [SettingsUIButton]
+        [SettingsUISection(kSection, kKeybindGroup)]
+        public bool ActivateJunctionShapeTool
+        {
+            set
+            {
+                Mod.log.Debug("settings button: activate junction shape tool");
+                TLMToolHotkeySystem.RequestToggle(JunctionShapeToolSystem.kToolKey);
+            }
+        }
+
+        [SettingsUIButton]
+        [SettingsUISection(kSection, kKeybindGroup)]
+        public bool ActivateRoadDressingTool
+        {
+            set
+            {
+                Mod.log.Debug("settings button: activate road dressing tool");
+                TLMToolHotkeySystem.RequestToggle(RoadDressingToolSystem.kToolKey);
+            }
+        }
+
+        [SettingsUIButton]
+        [SettingsUISection(kSection, kKeybindGroup)]
+        public bool ActivateRoundaboutTool
+        {
+            set
+            {
+                Mod.log.Debug("settings button: activate roundabout builder");
+                TLMToolHotkeySystem.RequestToggle(RoundaboutToolSystem.kToolKey);
+            }
+        }
+
+        [SettingsUIButton]
+        [SettingsUISection(kSection, kKeybindGroup)]
+        public bool ActivateTrainSignalTool
+        {
+            set
+            {
+                Mod.log.Debug("settings button: activate train signal tool");
+                TLMToolHotkeySystem.RequestToggle(TrainSignalToolSystem.kToolKey);
+            }
+        }
+
         // The tool box itself, first of the key rows.
         [SettingsUISection(kSection, kKeybindGroup)]
         [SettingsUIKeyboardBinding(BindingKeyboard.B, ToggleToolbox, ctrl: true, shift: true)]
@@ -507,6 +678,22 @@ namespace TrafficLanesMarkings
         public ProxyBinding ToggleEditNetworkToolBinding { get; set; }
 
         [SettingsUISection(kSection, kKeybindGroup)]
+        [SettingsUIKeyboardBinding(BindingKeyboard.H, ToggleJunctionShapeTool, ctrl: true, shift: true)]
+        public ProxyBinding ToggleJunctionShapeToolBinding { get; set; }
+
+        [SettingsUISection(kSection, kKeybindGroup)]
+        [SettingsUIKeyboardBinding(BindingKeyboard.D, ToggleRoadDressingTool, ctrl: true, shift: true)]
+        public ProxyBinding ToggleRoadDressingToolBinding { get; set; }
+
+        [SettingsUISection(kSection, kKeybindGroup)]
+        [SettingsUIKeyboardBinding(BindingKeyboard.O, ToggleRoundaboutTool, ctrl: true, shift: true)]
+        public ProxyBinding ToggleRoundaboutToolBinding { get; set; }
+
+        [SettingsUISection(kSection, kKeybindGroup)]
+        [SettingsUIKeyboardBinding(BindingKeyboard.I, ToggleTrainSignalTool, ctrl: true, shift: true)]
+        public ProxyBinding ToggleTrainSignalToolBinding { get; set; }
+
+        [SettingsUISection(kSection, kKeybindGroup)]
         [SettingsUIKeyboardBinding(BindingKeyboard.Equals, SpeedLimitUp)]
         public ProxyBinding SpeedLimitUpBinding { get; set; }
 
@@ -550,8 +737,17 @@ namespace TrafficLanesMarkings
         [SettingsUIKeyboardBinding(BindingKeyboard.V, PasteMarkings, ctrl: true)]
         public ProxyBinding PasteMarkingsBinding { get; set; }
 
+        [SettingsUISection(kSection, kKeybindGroup)]
+        [SettingsUIKeyboardBinding(BindingKeyboard.T, EnterSymbolMode)]
+        public ProxyBinding EnterSymbolModeBinding { get; set; }
+
+        [SettingsUISection(kSection, kKeybindGroup)]
+        [SettingsUIKeyboardBinding(BindingKeyboard.PageDown, ToggleUndergroundView)]
+        public ProxyBinding ToggleUndergroundViewBinding { get; set; }
+
         public bool IsEdgeDisabled() => !EdgeLineEnabled;
         public bool IsParkingDisabled() => !ParkingMarkingsEnabled;
+        public bool AreGuidesOff() => !ToolGuidesEnabled;
         // True on the main menu and in the editors: city-wide actions have nothing to act on.
         public bool IsNotInGame() => !GameManager.instance.gameMode.IsGame();
 
@@ -563,6 +759,13 @@ namespace TrafficLanesMarkings
 
         [SettingsUIHidden]
         public string PinnedAreaStylesCsv { get; set; } = "";
+
+        // ToolKeys of the tools whose guide was shown, separated by commas (TLMUISystem.Guide.cs).
+        [SettingsUIHidden]
+        public string SeenToolGuides { get; set; } = "";
+
+        // Each place below also has, as its last number, the interface scale it was set at; without
+        // one that was 100 (TLMUISystem.Toolbar.cs, PlaceText).
 
         // Position and size of the floating tool box as "x,y,w,h" in UI pixels; empty until
         // the player first drags or resizes it. Written by the SetToolboxLayout trigger in
@@ -592,6 +795,39 @@ namespace TrafficLanesMarkings
         // TLMUISystem.EditNetwork.cs.
         [SettingsUIHidden]
         public string EditNetworkLayout { get; set; } = "";
+
+        // Position of the Junction Shape window as "x,y" in UI pixels; empty until the player
+        // first drags it. Written by the SetJunctionShapeLayout trigger in
+        // TLMUISystem.JunctionShape.cs.
+        [SettingsUIHidden]
+        public string JunctionShapeLayout { get; set; } = "";
+
+        // Position of the Road Dressing window as "x,y" in UI pixels; empty until the player
+        // first drags it. Written by the SetRoadDressingLayout trigger in
+        // TLMUISystem.RoadDressing.cs.
+        [SettingsUIHidden]
+        public string RoadDressingLayout { get; set; } = "";
+
+        // Position of the Roundabout builder window as "x,y" in UI pixels; empty until the player
+        // first drags it. Written by the SetRoundaboutLayout trigger in
+        // TLMUISystem.Roundabout.cs.
+        [SettingsUIHidden]
+        public string RoundaboutLayout { get; set; } = "";
+
+        // Position of the City settings window as "x,y" in UI pixels; empty until the player
+        // first drags it. Written by the SetCityWindowLayout trigger in TLMUISystem.City.cs.
+        [SettingsUIHidden]
+        public string CityWindowLayout { get; set; } = "";
+
+        // Position of the Export and import window as "x,y" in UI pixels; empty until the player
+        // first drags it. Written by the SetCityFileLayout trigger in TLMUISystem.CityFile.cs.
+        [SettingsUIHidden]
+        public string CityFileLayout { get; set; } = "";
+
+        // The folder that window last wrote to or read from; empty for TLM's own. Written in
+        // TLMUISystem.CityFile.cs.
+        [SettingsUIHidden]
+        public string CityFileFolder { get; set; } = "";
 
         // Whether the tool box shows the hints panel; toggled by the "?" button on the box
         // (SetHintsVisible trigger in TLMUISystem.Overlay.cs).
@@ -641,6 +877,14 @@ namespace TrafficLanesMarkings
             ParkingLineStyle = ParkingLineStyleEnum.WhiteDashed_G87;
             ParkingEndStyle = ParkingEndStyleEnum.WhiteSolid;
             AutoMarkingsEnabled = true;
+            TurnLaneRoadsEnabled = true;
+            SignalArrowsEnabled = true;
+            GuideSignsEnabled = true;
+            ExitSignsEnabled = true;
+            StreetNameSignsEnabled = true;
+            SignDensity = SignDensityEnum.Normal;
+            SignStyle = SignStyleEnum.CityTheme;
+            SignViewDistance = 1400;
             SegmentMinLengthM = MarkingTopologySystem.kDefaultMinSegmentLengthM;
             SegmentAnchorDeadZoneM = MarkingTopologySystem.kDefaultEndpointMarginM;
             SegmentMinCrossingAngleDeg = MarkingTopologySystem.kDefaultMinCrossingAngleDeg;
@@ -651,11 +895,30 @@ namespace TrafficLanesMarkings
             SpeedPaletteLayout = "";
             TimedLightsLayout = "";
             AdjustRoadsLayout = "";
+            CityWindowLayout = "";
+            CityFileLayout = "";
+            CityFileFolder = "";
             EditNetworkLayout = "";
+            JunctionShapeLayout = "";
+            RoadDressingLayout = "";
+            RoundaboutLayout = "";
             HintsVisible = true;
             ToolboxLocked = false;
             OverlayOpacity = 90;
             IconSize = 100;
+            WindowTransparency = 0;
+            InterfaceScale = 100;
+            ToolGuidesEnabled = true;
+            SeenToolGuides = "";
+            PersistentMarkings = false;
+            PersistentTrafficLights = false;
+            PersistentManualTrafficLights = false;
+            PersistentTrainSignals = false;
+            PersistentLaneArrows = false;
+            PersistentPinnedRoutes = false;
+            PersistentEditNetwork = false;
+            PersistentJunctionShapes = false;
+            PersistentRoadDressing = false;
             PersistentJunctionRestrictions = false;
             PersistentLaneConnectors = false;
             PersistentPrioritySigns = false;
@@ -665,6 +928,7 @@ namespace TrafficLanesMarkings
             PersistentTrafficLightPrograms = false;
             OtherModLanes = OtherModLanesEnum.AskMe;
             OtherModLights = OtherModLightsEnum.AskMe;
+            OtherModShapes = OtherModShapesEnum.AskMe;
             UseVanillaLanesModifiedSystem = false;
             SpeedUnitMph = false;
             UseVanillaLaneSystem = false;
@@ -674,49 +938,48 @@ namespace TrafficLanesMarkings
 #endif
         }
 
-        // Common prefixes of G87 RenderPrefab names.
-        private const string kG87 = "G87 UK Road Markings RoadMarking G87 ";
-        private const string kG87Dec = "G87 UK Road Markings RoadMarkings G87 ";
+        // The styles whose names end in _G87 are TLM's own looks (Systems/Prefabs/LineMeshSystem.cs).
+        // The settings file holds these names, so they stay as they are.
 
-        /// <summary>Resolves the chosen edge-line style to a render-prefab name (vanilla or G87).</summary>
-        public string EdgeLineMeshName() => EdgeLineStyle switch
+        /// <summary>Resolves an edge-line style to a render-prefab name (vanilla or TLM's own).</summary>
+        public static string MeshName(EdgeLineStyleEnum style) => style switch
         {
             EdgeLineStyleEnum.WhiteSolid => "White Solid Line Mesh",
             EdgeLineStyleEnum.WhiteSolidThick => "White Solid Line Mesh - Thick",
             EdgeLineStyleEnum.WhiteDashed => "White Dashed Line Mesh",
             EdgeLineStyleEnum.YellowSolid => "Yellow Solid Line Mesh",
-            EdgeLineStyleEnum.WhiteSolid_G87 => kG87 + "UK Carriageway Line White NetLaneDecal_RenderPrefab",
-            EdgeLineStyleEnum.WhiteDashed_G87 => kG87 + "UK Carriageway Line White Dashed NetLaneDecal_RenderPrefab",
-            EdgeLineStyleEnum.YellowSolid_G87 => kG87 + "UK Carriageway Line Yellow NetLaneDecal_RenderPrefab",
+            EdgeLineStyleEnum.WhiteSolid_G87 => LineMeshSystem.kWhiteSolid,
+            EdgeLineStyleEnum.WhiteDashed_G87 => LineMeshSystem.kWhiteDashed,
+            EdgeLineStyleEnum.YellowSolid_G87 => LineMeshSystem.kYellowSolid,
             _ => "White Solid Line Mesh",
         };
 
-        /// <summary>Resolves the chosen longitudinal parking-line style to a render-prefab name (vanilla or G87).</summary>
-        public string ParkingLineMeshName() => ParkingLineStyle switch
+        /// <summary>Resolves a longitudinal parking-line style to a render-prefab name (vanilla or TLM's own).</summary>
+        public static string MeshName(ParkingLineStyleEnum style) => style switch
         {
             ParkingLineStyleEnum.WhiteDashedDense => "White Dashed Line Mesh - Dense",
             ParkingLineStyleEnum.WhiteDashed => "White Dashed Line Mesh",
             ParkingLineStyleEnum.WhiteSolid => "White Solid Line Mesh",
             ParkingLineStyleEnum.YellowDashed => "Yellow Dashed Line Mesh - Long",
             ParkingLineStyleEnum.YellowSolid => "Yellow Solid Line Mesh",
-            ParkingLineStyleEnum.WhiteSolid_G87 => kG87 + "UK Carriageway Line White NetLaneDecal_RenderPrefab",
-            ParkingLineStyleEnum.WhiteDashed_G87 => kG87 + "UK Carriageway Line White Dashed NetLaneDecal_RenderPrefab",
-            ParkingLineStyleEnum.YellowSolid_G87 => kG87 + "UK Carriageway Line Yellow NetLaneDecal_RenderPrefab",
-            ParkingLineStyleEnum.YellowDashed_G87 => kG87 + "UK Carriageway Line Yellow Dashed NetLaneDecal_RenderPrefab",
-            ParkingLineStyleEnum.BlueSolid_G87 => kG87 + "RM Line Blue NetLaneDecal_RenderPrefab",
-            ParkingLineStyleEnum.BlueDashed_G87 => kG87 + "RM Line Blue Dashed NetLaneDecal_RenderPrefab",
+            ParkingLineStyleEnum.WhiteSolid_G87 => LineMeshSystem.kWhiteSolid,
+            ParkingLineStyleEnum.WhiteDashed_G87 => LineMeshSystem.kWhiteDashed,
+            ParkingLineStyleEnum.YellowSolid_G87 => LineMeshSystem.kYellowSolid,
+            ParkingLineStyleEnum.YellowDashed_G87 => LineMeshSystem.kYellowDashed,
+            ParkingLineStyleEnum.BlueSolid_G87 => LineMeshSystem.kBlueSolid,
+            ParkingLineStyleEnum.BlueDashed_G87 => LineMeshSystem.kBlueDashed,
             _ => "White Dashed Line Mesh - Dense",
         };
 
-        /// <summary>Resolves the chosen end-tick style to a render-prefab name (vanilla or G87); null means no end ticks.</summary>
-        public string ParkingEndMeshName() => ParkingEndStyle switch
+        /// <summary>Resolves an end-tick style to a render-prefab name (vanilla or TLM's own); null means no end ticks.</summary>
+        public static string MeshName(ParkingEndStyleEnum style) => style switch
         {
             ParkingEndStyleEnum.None => null,
             ParkingEndStyleEnum.WhiteSolid => "White Solid Line Mesh",
             ParkingEndStyleEnum.WhiteSolidThick => "White Solid Line Mesh - Thick",
-            ParkingEndStyleEnum.WhiteTerminal_G87 => kG87Dec + "UK Terminal Line White Decal_RenderPrefab",
-            ParkingEndStyleEnum.YellowTerminal_G87 => kG87Dec + "UK Terminal Line Yellow Decal_RenderPrefab",
-            ParkingEndStyleEnum.BlueSolid_G87 => kG87 + "RM Line Blue NetLaneDecal_RenderPrefab",
+            ParkingEndStyleEnum.WhiteTerminal_G87 => LineMeshSystem.kWhiteTick,
+            ParkingEndStyleEnum.YellowTerminal_G87 => LineMeshSystem.kYellowTick,
+            ParkingEndStyleEnum.BlueSolid_G87 => LineMeshSystem.kBlueSolid,
             _ => "White Solid Line Mesh",
         };
 
@@ -743,6 +1006,41 @@ namespace TrafficLanesMarkings
             /// <summary>Both run, and nothing is asked.</summary>
             Both,
         }
+
+        // Saved in the settings file: only add at the end.
+        public enum OtherModShapesEnum
+        {
+            /// <summary>Both run, and a dialog asks.</summary>
+            AskMe,
+            /// <summary>The other mod shapes junctions; TLM's Junction Shape tool is off.</summary>
+            OtherMod,
+            /// <summary>TLM shapes them; the other mod's systems that change roads are switched off
+            /// and the game's own is on again.</summary>
+            TLM,
+        }
+
+        // Saved in the settings file: only add at the end.
+        public enum SignDensityEnum
+        {
+            /// <summary>No signs further ahead of an exit, and street names at one corner.</summary>
+            Few,
+            Normal,
+            /// <summary>Two signs further ahead of an exit, and street names at every corner where the
+            /// game has a street sign.</summary>
+            Many,
+        }
+
+        // Saved in the settings file: only add at the end.
+        public enum SignStyleEnum
+        {
+            /// <summary>American signs in a North American city, European ones in any other.</summary>
+            CityTheme,
+            American,
+            European,
+        }
+
+        // The names of the three style lists below are part of the names of the lines painted with
+        // them (EdgeLineCloneSystem, ParkingLineCloneSystem), which cities save: only add at the end.
 
         public enum EdgeLineStyleEnum
         {

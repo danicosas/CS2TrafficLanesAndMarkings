@@ -65,6 +65,17 @@ namespace TrafficLanesMarkings.Utilities
         private const float kIconSetback = 5f;
         private const float kIconMaxCurveFraction = 0.45f;
 
+        /// <summary>Takes what is set for the junction at one end of the road out of its upgrades:
+        /// its crossing there and the turns forbidden with the game's road tools.</summary>
+        public static CompositionFlags WithoutEnd(EntityManager em, Entity edge, bool isStart, bool leftHandTraffic, CompositionFlags upgrades)
+        {
+            const CompositionFlags.Side kOfEnd = kCrosswalkFlags
+                | CompositionFlags.Side.ForbidLeftTurn | CompositionFlags.Side.ForbidRightTurn | CompositionFlags.Side.ForbidStraight;
+            if (UsesLeftSide(em, edge, isStart, leftHandTraffic)) upgrades.m_Left &= ~kOfEnd;
+            else upgrades.m_Right &= ~kOfEnd;
+            return upgrades;
+        }
+
         /// <summary>True when this end's flags live in <c>Upgraded.m_Flags.m_Left</c>.</summary>
         private static bool UsesLeftSide(EntityManager em, Entity edge, bool isStart, bool leftHandTraffic)
         {
@@ -122,36 +133,57 @@ namespace TrafficLanesMarkings.Utilities
 
         /// <summary>Flips the crossing on one approach: a player's change is taken back, an
         /// untouched approach gets the opposite of what the game built. Returns whether it
-        /// wrote anything.</summary>
+        /// wrote anything: not where the node type decides (JunctionTypeUtils).</summary>
         public static bool Toggle(EntityManager em, Entity node, Entity edge, bool leftHandTraffic)
         {
             var state = GetState(em, node, edge, leftHandTraffic);
-            if (state == CrossingState.NotApplicable) return false;
+            if (state == CrossingState.NotApplicable || JunctionTypeUtils.DecidesCrossing(em, node, out _)) return false;
 
+            switch (state)
+            {
+                case CrossingState.DefaultOn: Write(em, node, edge, CompositionFlags.Side.RemoveCrosswalk, leftHandTraffic); break;
+                case CrossingState.DefaultOff: Write(em, node, edge, CompositionFlags.Side.AddCrosswalk, leftHandTraffic); break;
+                // Banned and Added: clearing both flags restores what the game built.
+                default: Write(em, node, edge, 0, leftHandTraffic); break;
+            }
+            return true;
+        }
+
+        /// <summary>Has a crossing on one approach, or none, whatever is there now: for callers
+        /// that restore crossings (import). The game deletes a flag that only repeats what it
+        /// builds anyway (CompositionSelectSystem). False where there can be no crossing, or where
+        /// the node type decides otherwise (JunctionTypeUtils).</summary>
+        public static bool Set(EntityManager em, Entity node, Entity edge, bool crossing, bool leftHandTraffic)
+        {
+            if (GetState(em, node, edge, leftHandTraffic) == CrossingState.NotApplicable) return false;
+            if (JunctionTypeUtils.DecidesCrossing(em, node, out bool decided)) return decided == crossing;
+            SetByType(em, node, edge, crossing, leftHandTraffic);
+            return true;
+        }
+
+        /// <summary>The same for the node type itself (JunctionTypeUtils), which asks for the state
+        /// first.</summary>
+        internal static void SetByType(EntityManager em, Entity node, Entity edge, bool crossing, bool leftHandTraffic)
+            => Write(em, node, edge, crossing ? CompositionFlags.Side.AddCrosswalk : CompositionFlags.Side.RemoveCrosswalk, leftHandTraffic);
+
+        private static void Write(EntityManager em, Entity node, Entity edge, CompositionFlags.Side crossing, bool leftHandTraffic)
+        {
             bool isStart = em.GetComponentData<Edge>(edge).m_Start == node;
             bool left = UsesLeftSide(em, edge, isStart, leftHandTraffic);
             bool hadUpgrade = em.HasComponent<Upgraded>(edge);
             Upgraded upgraded = hadUpgrade ? em.GetComponentData<Upgraded>(edge) : default;
-            var side = GetSide(upgraded, left) & ~kCrosswalkFlags;
-            switch (state)
-            {
-                case CrossingState.DefaultOn: side |= CompositionFlags.Side.RemoveCrosswalk; break;
-                case CrossingState.DefaultOff: side |= CompositionFlags.Side.AddCrosswalk; break;
-                // Banned and Added: clearing both flags restores what the game built.
-            }
-            SetSide(ref upgraded, left, side);
+            SetSide(ref upgraded, left, (GetSide(upgraded, left) & ~kCrosswalkFlags) | crossing);
 
             if (hadUpgrade) em.SetComponentData(edge, upgraded);
             else em.AddComponentData(edge, upgraded);
             TrafficLightUtils.MarkJunctionUpdated(em, node);
-            return true;
         }
 
-        /// <summary>Takes back every crossing change at the junction. Returns how many
-        /// approaches were changed.</summary>
+        /// <summary>Takes back every crossing change at the junction, except those of its node type
+        /// (JunctionTypeUtils). Returns how many approaches were changed.</summary>
         public static int Reset(EntityManager em, Entity node, bool leftHandTraffic)
         {
-            if (!em.Exists(node) || !em.HasBuffer<ConnectedEdge>(node)) return 0;
+            if (!em.Exists(node) || !em.HasBuffer<ConnectedEdge>(node) || JunctionTypeUtils.DecidesCrossing(em, node, out _)) return 0;
             // Collected first: the writes below would invalidate the buffer handle.
             var edges = new List<Entity>();
             var connected = em.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
@@ -160,22 +192,28 @@ namespace TrafficLanesMarkings.Utilities
             int changed = 0;
             for (int i = 0; i < edges.Count; i++)
             {
-                Entity edge = edges[i];
-                if (!em.HasComponent<Edge>(edge) || !em.HasComponent<Upgraded>(edge)) continue;
-                var ends = em.GetComponentData<Edge>(edge);
-                bool isStart = ends.m_Start == node;
-                if (!isStart && ends.m_End != node) continue;
-
-                bool left = UsesLeftSide(em, edge, isStart, leftHandTraffic);
-                var upgraded = em.GetComponentData<Upgraded>(edge);
-                var side = GetSide(upgraded, left);
-                if ((side & kCrosswalkFlags) == 0) continue;
-                SetSide(ref upgraded, left, side & ~kCrosswalkFlags);
-                em.SetComponentData(edge, upgraded);
-                changed++;
+                if (Clear(em, node, edges[i], leftHandTraffic)) changed++;
             }
             if (changed > 0) TrafficLightUtils.MarkJunctionUpdated(em, node);
             return changed;
+        }
+
+        /// <summary>Takes back the crossing change of one approach, whoever made it, without a
+        /// rebuild. False when there was none.</summary>
+        internal static bool Clear(EntityManager em, Entity node, Entity edge, bool leftHandTraffic)
+        {
+            if (!em.HasComponent<Edge>(edge) || !em.HasComponent<Upgraded>(edge)) return false;
+            var ends = em.GetComponentData<Edge>(edge);
+            bool isStart = ends.m_Start == node;
+            if (!isStart && ends.m_End != node) return false;
+
+            bool left = UsesLeftSide(em, edge, isStart, leftHandTraffic);
+            var upgraded = em.GetComponentData<Upgraded>(edge);
+            var side = GetSide(upgraded, left);
+            if ((side & kCrosswalkFlags) == 0) return false;
+            SetSide(ref upgraded, left, side & ~kCrosswalkFlags);
+            em.SetComponentData(edge, upgraded);
+            return true;
         }
 
         /// <summary>Adds every approach of the junction that has a crossing state. Returns

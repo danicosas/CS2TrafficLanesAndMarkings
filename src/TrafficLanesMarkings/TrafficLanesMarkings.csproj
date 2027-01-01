@@ -52,6 +52,10 @@
 		<Reference Include="Colossal.IO.AssetDatabase">
 			<Private>false</Private>
 		</Reference>
+		<!-- The game's picture import (Systems/Prefabs/DecalMeshBuilder.cs). -->
+		<Reference Include="Colossal.AssetPipeline">
+			<Private>false</Private>
+		</Reference>
 		<Reference Include="Colossal.UI">
 			<Private>false</Private>
 		</Reference>
@@ -69,6 +73,31 @@
 			<Private>false</Private>
 		</Reference>
 		<Reference Include="UnityEngine.CoreModule">
+			<Private>false</Private>
+		</Reference>
+		<!-- The arrows on the traffic lights: their pictures (Systems/Prefabs/PictureAssets.cs) and
+		     their material (Systems/TrafficLights/SignalArrowRenderSystem.cs). -->
+		<Reference Include="UnityEngine.ImageConversionModule">
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="Unity.RenderPipelines.HighDefinition.Runtime">
+			<Private>false</Private>
+		</Reference>
+		<!-- The lettering of the road signs (Systems/Signs/SignLetters.cs): the game's own text object,
+		     and what its type is made of. -->
+		<Reference Include="Unity.TextMeshPro">
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="UnityEngine.TextCoreFontEngineModule">
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="UnityEngine.TextRenderingModule">
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="UnityEngine.UI">
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="UnityEngine.UIModule">
 			<Private>false</Private>
 		</Reference>
 		<Reference Include="Unity.Burst">
@@ -151,6 +180,15 @@
 		</ItemGroup>
 		<Copy SourceFiles="@(TLMRoadDefaultFiles)" DestinationFolder="$(OutDir)" Condition="'@(TLMRoadDefaultFiles)' != ''" />
 		<Message Text="[CopyRoadDefaults] Copied into $(OutDir): @(TLMRoadDefaultFiles)" Importance="high" Condition="'@(TLMRoadDefaultFiles)' != ''" />
+	</Target>
+
+	<!-- TLM's own line and fill pictures (Systems/Prefabs/PictureAssets.cs), made by
+	     tools/make-line-pictures.py: into $(OutDir)Pictures\, the same way. -->
+	<Target Name="CopyPictures" BeforeTargets="AfterBuild" Condition="'$(OS)' == 'Windows_NT'">
+		<ItemGroup>
+			<TLMPictureFiles Include="Pictures\*.png" />
+		</ItemGroup>
+		<Copy SourceFiles="@(TLMPictureFiles)" DestinationFolder="$(OutDir)Pictures\" />
 	</Target>
 
 </Project>

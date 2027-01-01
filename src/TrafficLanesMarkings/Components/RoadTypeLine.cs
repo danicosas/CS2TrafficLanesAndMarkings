@@ -1,10 +1,26 @@
 using Colossal.Serialization.Entities;
 using Unity.Collections;
 using Unity.Entities;
+using Unity.Mathematics;
 using TrafficLanesMarkings.Systems.Emission;
 
 namespace TrafficLanesMarkings.Components
 {
+    /// <summary>What <see cref="RoadTypeLine.lateralM"/> is measured from. Saved as a byte;
+    /// append only.</summary>
+    public enum RoadTypeLineMeasure : byte
+    {
+        /// <summary>The middle of the road without upgrades, in a city that drives on the right.</summary>
+        PlainRoad = 0,
+        /// <summary>The middle of the road section <see cref="RoadTypeLine.section"/>, to the right
+        /// in a city that drives on the right: for a line that only an upgraded road has.</summary>
+        Section = 1,
+        /// <summary>The middle of the road as it was seen, whichever side the city drives on: what
+        /// was saved or exported before there were the other two. Becomes one of them once the road
+        /// type is known (RoadTypeLineSystem).</summary>
+        AsSeen = 2,
+    }
+
     /// <summary>
     /// A default for one of the game's lines along every road of one type (prefab), used where
     /// the road has no <see cref="MarkingEdgeLine"/> of its own for that line. The city's
@@ -14,10 +30,11 @@ namespace TrafficLanesMarkings.Components
     ///
     /// The type is named as <see cref="RoadTypeSpeed"/> names it (PrefabID: the prefab's type
     /// name and its name), so an entry survives save and load and a change of the mod list; an
-    /// entry of a type that is not installed is kept and does nothing. The line is named by its
-    /// lateral position as <see cref="MarkingEdgeLine.lateralM"/> is, without a lane layout: a
-    /// type has several (upgrades, bridges), and where a layout has no boundary at the position
-    /// the entry does nothing.
+    /// entry of a type that is not installed is kept and does nothing; a type that is renamed in a
+    /// running city takes its entries along (RoadTypeNameSystem). The line is named by its lateral
+    /// position on the road without upgrades. A type has several lane layouts (upgrades, bridges,
+    /// mirrored where the city drives on the left): <see cref="RoadTypeLineMap"/> finds the line on
+    /// each of them, and where a layout does not have it the entry does nothing.
     /// </summary>
     [InternalBufferCapacity(0)]
     public struct RoadTypeLine : IBufferElementData, ISerializable
@@ -28,10 +45,17 @@ namespace TrafficLanesMarkings.Components
         public MarkingEdgeLineMode mode;
         // A MarkingStyle value, used when mode is Restyled.
         public int style;
+        // With it, the colour, width and settings of the style that the player changed.
+        public MarkingLineLook look;
+        public RoadTypeLineMeasure measure;
+        // Used when measure is Section: the section's place in the road type's own list.
+        public int section;
 
-        private const int kVersion = 1;
+        // 2: measure and section. 3: look.
+        private const int kVersion = 3;
 
-        public RoadTypeLine(string prefabType, string prefabName, float lateralM, MarkingEdgeLineMode mode, int style)
+        public RoadTypeLine(string prefabType, string prefabName, float lateralM, MarkingEdgeLineMode mode, int style,
+            RoadTypeLineMeasure measure = RoadTypeLineMeasure.PlainRoad, int section = 0, MarkingLineLook look = default)
         {
             this.prefabType = default;
             this.prefabType.CopyFromTruncated(prefabType ?? "");
@@ -40,7 +64,15 @@ namespace TrafficLanesMarkings.Components
             this.lateralM = lateralM;
             this.mode = mode;
             this.style = style;
+            this.measure = measure;
+            this.section = section;
+            this.look = look;
         }
+
+        /// <summary>Whether two entries of one road type are for the same line.</summary>
+        public bool SameLine(in RoadTypeLine other)
+            => measure == other.measure && (measure != RoadTypeLineMeasure.Section || section == other.section)
+               && math.abs(lateralM - other.lateralM) < MarkingEdgeLine.kMatchM;
 
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
@@ -50,17 +82,30 @@ namespace TrafficLanesMarkings.Components
             writer.Write(lateralM);
             writer.Write((byte)mode);
             writer.Write(style);
+            writer.Write((byte)measure);
+            writer.Write(section);
+            look.Write(writer);
         }
 
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
         {
-            reader.Read(out int _);
+            reader.Read(out int version);
             reader.Read(out string type);
             reader.Read(out string name);
             reader.Read(out lateralM);
             reader.Read(out byte value);
             mode = (MarkingEdgeLineMode)value;
             reader.Read(out style);
+            measure = RoadTypeLineMeasure.AsSeen;
+            section = 0;
+            if (version >= 2)
+            {
+                reader.Read(out byte from);
+                measure = (RoadTypeLineMeasure)from;
+                reader.Read(out section);
+            }
+            look = default;
+            if (version >= 3) look.Read(reader);
             prefabType = default;
             prefabType.CopyFromTruncated(type ?? "");
             prefabName = default;

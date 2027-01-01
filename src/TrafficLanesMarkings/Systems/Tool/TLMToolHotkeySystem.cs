@@ -79,11 +79,14 @@ namespace TrafficLanesMarkings.Systems.Tool
             string source = null;
             for (int i = 0; i < _hotkeys.Count && target == null; i++)
             {
-                if (_hotkeys[i].action.WasPerformedThisFrame() && CityFeatures.IsToolAvailable(_hotkeys[i].tool.ToolKey))
+                if (!_hotkeys[i].action.WasPerformedThisFrame()) continue;
+                if (!CityFeatures.IsToolAvailable(_hotkeys[i].tool.ToolKey))
                 {
-                    target = _hotkeys[i].tool;
-                    source = "hotkey";
+                    ModConflicts.ExplainMissingTool(_hotkeys[i].tool.ToolKey);
+                    continue;
                 }
+                target = _hotkeys[i].tool;
+                source = "hotkey";
             }
             if (_pendingToggles.Count > 0)
             {
@@ -93,7 +96,11 @@ namespace TrafficLanesMarkings.Systems.Tool
                     target = FindTool(tools, key);
                     source = "button";
                     if (target == null) log.Warn($"toggle requested for unknown tool '{key}'");
-                    else if (!CityFeatures.IsToolAvailable(key)) target = null;
+                    else if (!CityFeatures.IsToolAvailable(key))
+                    {
+                        ModConflicts.ExplainMissingTool(key);
+                        target = null;
+                    }
                 }
                 _pendingToggles.Clear();
             }

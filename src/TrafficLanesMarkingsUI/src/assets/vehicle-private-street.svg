@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- World icon: this road is a private street, without through traffic. Blue rim and a filled house. -->
+  <circle cx="24" cy="24" r="21.5" fill="#141a24" fill-opacity="0.92" stroke="#3ea6ff" stroke-width="3"/>
+  <path d="M24 11 L37 22.5 H33.5 V35 H27 V27 H21 V35 H14.5 V22.5 H11 Z" fill="#3ea6ff"/>
+</svg>

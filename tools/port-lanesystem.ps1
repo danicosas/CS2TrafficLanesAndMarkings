@@ -68,14 +68,31 @@ using UnityEngine.Scripting;
 //     carries m_Tlm; CreateNodeLane is renamed CreateNodeLaneVanilla (a wrapper of the old
 //     name stands in front of it); TlmBeginGroup / TlmEndGroup around ProcessCarConnectPositions;
 //     TlmGroupBlocked in the master-lane loop; TlmYield after CalculateYieldOffset (priority
-//     signs); m_TlmConnectors, m_TlmArrows, m_TlmRules, m_TlmSigns, m_TlmSpeeds, m_TlmTypeSpeeds
-//     and m_TlmCityEntity in OnUpdate.
+//     signs); m_TlmConnectors, m_TlmArrows, m_TlmRules, m_TlmSigns, m_TlmSpeeds, m_TlmTypeSpeeds,
+//     m_TlmLightPrograms and m_TlmCityEntity in OnUpdate.
 //   - Behaviour: feature switches and policies. m_TlmCity carries the city's settings
 //     (Components/CitySettings) into the job; the hand-written half skips the data of a
 //     switched-off feature and applies a policy where the player has set nothing.
 //   - Behaviour: speed limits and default speeds per road type. TlmSpeed
 //     (CustomLaneSystem.Speed.cs) replaces the prefab's speed where an edge lane, an edge
 //     connection lane or a junction connect position takes it.
+//   - Behaviour: center turn lanes (CustomLaneSystem.TurnLane.cs), only on a road that has one.
+//     TlmCenterLanes before a junction's car lanes are built; TlmCreateEntries after the lanes
+//     along a road; TlmCrossesCenter, TlmTurnCenter and TlmEntry in CreateEdgeConnectionLane;
+//     TlmTurnCenter in CreateNodeConnectionLane; TlmCarriageway and TlmEdgeSpeed where a car
+//     lane along a road gets its carriageway number and speed.
+//   - Behaviour: TlmCrossingLights (CustomLaneSystem.LevelCrossing.cs) gives the pedestrian
+//     crossings of a level crossing signals, only at a junction with a light program and not while
+//     another mod runs the lights (m_TlmProgramsStoodDown).
+//   - Behaviour: with the policy for it on (m_TlmEmergencyLanes), the connections that connectors
+//     and arrows take away are built for emergency vehicles on a call only
+//     (CustomLaneSystem.Emergency.cs): TlmEmergencyLanes after the master lanes of a source group;
+//     TlmEmergencyRules and TlmMarkEmergency in CreateNodeLaneVanilla, for no other lane.
+//   - Behaviour: raised islands of the marking editor close the lanes that cross them, only at a
+//     junction that has one (CustomLaneSystem.Islands.cs): m_TlmIslands in OnUpdate,
+//     TlmBeginIslands before a junction's car lanes are built, TlmOnIsland in
+//     CreateNodeLaneVanilla when a lane's curve is settled, TlmSideOnIsland in the same method where
+//     a driveway is joined to the lane.
 //   - Namespace Game.Net renamed, class renamed, [CompilerGenerated] dropped.
 //   - No Unity.Entities.Internal (mods cannot use the InternalCompilerInterface helpers): OnUpdate
 //     calls __TypeHandle.__AssignHandles and reads the fields directly, which is equivalent.
@@ -235,9 +252,17 @@ $out = Edit-Once $out '(?m)^(\t+)public bool m_LeftHandTraffic;\n' `
      '$1public BufferLookup<TrafficLanesMarkings.Components.SpeedLimit> m_TlmSpeeds;' + "`n`n" +
      '$1// TLM: default speeds per road type, a buffer on the city entity.' + "`n" + '$1[ReadOnly]' + "`n" +
      '$1public BufferLookup<TrafficLanesMarkings.Components.RoadTypeSpeed> m_TlmTypeSpeeds;' + "`n`n" +
+     '$1// TLM: manual and timed traffic lights per junction node.' + "`n" + '$1[ReadOnly]' + "`n" +
+     '$1public ComponentLookup<TrafficLanesMarkings.Components.TrafficLightProgram> m_TlmLightPrograms;' + "`n`n" +
+     '$1// TLM: whether another mod runs the lights in place of the programs.' + "`n" +
+     '$1public bool m_TlmProgramsStoodDown;' + "`n`n" +
      '$1public Entity m_TlmCityEntity;' + "`n`n" +
      '$1// TLM: the city''s feature switches and policies, by value.' + "`n" +
-     '$1public TrafficLanesMarkings.Components.CitySettings m_TlmCity;' + "`n") 'job field'
+     '$1public TrafficLanesMarkings.Components.CitySettings m_TlmCity;' + "`n`n" +
+     '$1// TLM: whether lanes for emergency vehicles on a call are built.' + "`n" +
+     '$1public bool m_TlmEmergencyLanes;' + "`n`n" +
+     '$1// TLM: raised islands per junction node.' + "`n" +
+     '$1public TlmIslandData m_TlmIslands;' + "`n") 'job field'
 $out = Edit-Once $out '(?m)^(\t+)m_LeftHandTraffic = m_CityConfigurationSystem\.leftHandTraffic,\n' `
     ('$0' + '$1// TLM:' + "`n" + '$1m_TlmConnectors = TlmConnectorLookup(),' + "`n" +
      '$1m_TlmArrows = TlmArrowLookup(),' + "`n" +
@@ -245,8 +270,12 @@ $out = Edit-Once $out '(?m)^(\t+)m_LeftHandTraffic = m_CityConfigurationSystem\.
      '$1m_TlmSigns = TlmSignLookup(),' + "`n" +
      '$1m_TlmSpeeds = TlmSpeedLookup(),' + "`n" +
      '$1m_TlmTypeSpeeds = TlmTypeSpeedLookup(),' + "`n" +
+     '$1m_TlmLightPrograms = TlmLightProgramLookup(),' + "`n" +
+     '$1m_TlmProgramsStoodDown = TrafficLanesMarkings.Systems.City.ModConflicts.ProgramsStoodDown,' + "`n" +
      '$1m_TlmCityEntity = TlmCityEntity(),' + "`n" +
-     '$1m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current,' + "`n") 'job field value'
+     '$1m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current,' + "`n" +
+     '$1m_TlmEmergencyLanes = EmergencyLanesOn,' + "`n" +
+     '$1m_TlmIslands = TlmIslandLookups(),' + "`n") 'job field value'
 
 # 5h. Speed limits (CustomLaneSystem.Speed.cs). The prefab's speed reaches lanes in three
 #     places; `owner`, `edge` and `prefabCompositionLaneData` are parameter names there, so
@@ -259,7 +288,7 @@ function Edit-Count([string]$text, [string]$pattern, [string]$replacement, [int]
 #     Car lanes along an edge, and the short lanes that join a side connection to an edge.
 $out = Edit-Count $out '(?m)^(\t+)(\w+)\.m_DefaultSpeedLimit = compositionData\.m_SpeedLimit;\n' (
     '$1// TLM: speed limits.' + "`n" +
-    '$1$2.m_DefaultSpeedLimit = TlmSpeed(owner, prefabCompositionLaneData, compositionData.m_SpeedLimit);' + "`n") 2 'edge car lane speed'
+    '$1$2.m_DefaultSpeedLimit = TlmEdgeSpeed(owner, prefabCompositionLaneData, compositionData.m_SpeedLimit);' + "`n") 2 'edge car lane speed'
 #     Track lanes along an edge.
 $out = Edit-Once $out '(?m)^(\t+)(\w+)\.m_SpeedLimit = compositionData\.m_SpeedLimit;\n' (
     '$1// TLM: speed limits.' + "`n" +
@@ -270,9 +299,123 @@ $out = Edit-Count $out '(?m)^(\t+)(\w+)\.m_CompositionData = compositionData;\n'
     '$1// TLM: speed limits.' + "`n" +
     '$1$2.m_CompositionData.m_SpeedLimit = TlmSpeed(edge, $2.m_LaneData, compositionData.m_SpeedLimit);' + "`n") 2 'connect position speed'
 
+# 5i. Center turn lanes (CustomLaneSystem.TurnLane.cs). `owner`, `laneBuffer`, `startSegment`,
+#     `endSegment`, `prefabCompositionLaneData`, `connectPosition`, `connectionIndex`, `isSource`
+#     and `middleConnection` are parameter names of the two methods that make side connections.
+function Find-Once([string]$text, [string]$pattern, [string]$what) {
+    $found = [regex]::Matches($text, $pattern)
+    if ($found.Count -ne 1) { throw "TLM hook '$what': its names were found $($found.Count) times, expected 1" }
+    return $found[0]
+}
+#     A junction's lists of lanes, before the game sorts out the car lanes.
+$radius = Find-Once $out 'if \((\w+) > 0f && \(\(\w+ == RoadTypes\.None\) \| \w+\)\)' 'roundabout radius'
+$out = Edit-Once $out '(?m)^(\t+)FilterMainCarConnectPositions\((\w+), \w+\);\n\1FilterMainCarConnectPositions\((\w+), \w+\);\n' (
+    '$1// TLM: raised islands.' + "`n" +
+    '$1TlmBeginIslands(' + $pc.Groups[2].Value + ', ' + $pc.Groups[7].Value + ', ' + $pc.Groups[5].Value + ', ' + $pc.Groups[8].Value + ', ' + $pc.Groups[15].Value + ');' + "`n" +
+    '$1// TLM: center turn lanes.' + "`n" +
+    '$1TlmCenterLanes(' + $pc.Groups[7].Value + ', $2, $3, ' + $radius.Groups[1].Value + ' > 0f, ' + $pc.Groups[15].Value + ');' + "`n" +
+    '$0') 'center lanes at a junction'
+#     After the lanes along a road.
+$counters = Find-Once $out 'CreateEdgeConnectionLanes\(\w+, ref (\w+), ref (\w+), ref \w+,' 'connection counters'
+$out = Edit-Once $out '(?m)^(\t+)CreateEdgeLanes\((\w+), ref (\w+), (\w+), (\w+), (\w+), \w+, (\w+), (\w+), (\w+), ([^,\n]+), (\w+)\);\n' (
+    '$0' +
+    '$1// TLM: center turn lanes, the lanes that lead into one.' + "`n" +
+    '$1TlmCreateEntries($2, ref ' + $counters.Groups[1].Value + ', ref ' + $counters.Groups[2].Value + ', ref $3, $4, $5, $6.m_Edge, $7, $8, $9, $10, $11);' + "`n") 'center lane entries'
+#     A side connection of a road: left out, or worked out with the center lane turned round...
+$out = Edit-Once $out '(?m)^(\t+)private void CreateEdgeConnectionLane\([^\n]*\)\n\1\{\n' (
+    '$0' +
+    '$1' + "`t// TLM: center turn lanes. No lane straight across one into a driveway...`n" +
+    '$1' + "`tif (TlmCrossesCenter(owner, startSegment, endSegment, prefabCompositionLaneData, connectPosition, isSource))`n" +
+    '$1' + "`t{`n" +
+    '$1' + "`t`treturn;`n" +
+    '$1' + "`t}`n" +
+    '$1' + "`t// TLM: ...and the curve between one and a driveway bends the way it is driven.`n" +
+    '$1' + "`tbool tlmTurned = TlmTurnCenter(owner, ref prefabCompositionLaneData, connectPosition);`n") 'edge connection start'
+$place = '(?m)^(\t+)Lane (\w+) = default;\n(?=\1if \(isSource\)\n\1\{\n[^\n]*\n[^\n]*\n\t+\w+\.m_EndNode = new PathNode\(owner, prefabCompositionLaneData\.m_Index, \w+, (\w+)\);\n)'
+$sideLane = (Find-Once $out $place 'side connection lane').Groups[2].Value
+$out = Edit-Once $out $place (
+    '$1// TLM: the place on a turned center lane, as the lane counts it.' + "`n" +
+    '$1if (tlmTurned)' + "`n" +
+    '$1{' + "`n" +
+    '$1' + "`t" + '$3 = 1f - $3;' + "`n" +
+    '$1}' + "`n" +
+    '$0') 'edge connection place'
+$side = Find-Once $out '(\w+)\.m_Curviness = NetUtils\.CalculateCurviness\((\w+), (\w+)\.m_Width\);\n\t+\1\.m_CarriagewayGroup = \(ushort\)\(\(\w+ << 8\) \| prefabCompositionLaneData\.m_Carriageway\);' 'side connection'
+$out = Edit-Once $out '(?m)^(\t+)uint \w+ = \(uint\)\(prefabCompositionLaneData\.m_Group \| \(connectionIndex \+ 4 << 8\)\);\n' (
+    '$1// TLM: center turn lanes: an entry has a course of its own.' + "`n" +
+    '$1TlmEntry(laneBuffer, ref ' + $sideLane + ', ref ' + $side.Groups[2].Value + ', ref ' + $side.Groups[1].Value + ', ' + $side.Groups[3].Value + '.m_Width);' + "`n" +
+    '$0') 'center lane entry'
+#     ...and the same where a driveway meets two pieces of road at their joint.
+$out = Edit-Once $out '(?m)^(\t+)private void CreateNodeConnectionLane\([^\n]*\)\n\1\{\n' (
+    '$0' +
+    '$1' + "`t// TLM: center turn lanes, as in CreateEdgeConnectionLane.`n" +
+    '$1' + "`tbool tlmTurned = TlmTurnCenter(laneBuffer, ref middleConnection);`n") 'node connection start'
+$out = Edit-Once $out '(?m)^(\t+)Lane \w+ = default;\n(?=\1uint \w+ = 0u;\n\1if \(middleConnection\.m_IsSource\)\n)' (
+    '$1// TLM: the place on a turned center lane, as the lane counts it.' + "`n" +
+    '$1if (tlmTurned)' + "`n" +
+    '$1{' + "`n" +
+    '$1' + "`tmiddleConnection.m_TargetCurvePos = 1f - middleConnection.m_TargetCurvePos;`n" +
+    '$1}' + "`n" +
+    '$0') 'node connection place'
+#     Car lanes along a road, and its side connections.
+$out = Edit-Count $out '(?m)^(\t+)(\w+)\.m_CarriagewayGroup = \(ushort\)\(\([\w.]+ << 8\) \| prefabCompositionLaneData\.m_Carriageway\);\n' (
+    '$0' +
+    '$1// TLM: center turn lanes.' + "`n" +
+    '$1$2.m_CarriagewayGroup |= TlmCarriageway(owner, prefabCompositionLaneData);' + "`n") 2 'carriageway number'
+
+# 5j. Lights on the pedestrian crossings of a level crossing (CustomLaneSystem.LevelCrossing.cs).
+#     `owner`, `hasSignals` and `startCompositionData` are names of the method that makes one
+#     pedestrian lane; the line is in its branch for crossings over a road.
+$out = Edit-Once $out '(?m)^(\t+)hasSignals &= \((\w+)\.m_Flags\.m_General & CompositionFlags\.General\.TrafficLights\) != 0;\n' (
+    '$1// TLM: a level crossing with a program has lights on its pedestrian crossings too.' + "`n" +
+    '$1hasSignals &= ($2.m_Flags.m_General & CompositionFlags.General.TrafficLights) != 0 || TlmCrossingLights(owner, $2.m_Flags);' + "`n") 'level crossing lights'
+
+# 5k. Lanes for emergency vehicles on a call (CustomLaneSystem.Emergency.cs).
+#     After the master lanes of one source group. The names are those of the calls in 5d and of
+#     the loop in 5e, whose lines are found by the note 5e puts there.
+$mains = Find-Once $out 'ConnectPosition (\w+) = (\w+)\[\w+\];\n\t+if \(\(\1\.m_RoadTypes & (\w+)\.m_RoadTypes\) == 0\)\n\t+\{\n\t+continue;\n\t+\}\n\t+// TLM: the connectors left' 'master loop names'
+$out = Edit-Once $out ('(?m)^(\t+)(\w+) \+= 256;\n(?=\t+\}\n\t+' + $pc.Groups[11].Value + '\.Clear\(\);\n)') (
+    '$1// TLM: what connectors and arrows took away, for emergency vehicles on a call.' + "`n" +
+    '$1TlmEmergencyLanes(' + $pc.Groups[2].Value + ', $2, ' + $pc.Groups[4].Value + ', ' + $pc.Groups[5].Value + ', ' + $pc.Groups[7].Value + ', ' + $pc.Groups[8].Value + ', ' + $mains.Groups[3].Value + ', ' + $mains.Groups[2].Value + ', ' + $pc.Groups[14].Value + ', ' + $pc.Groups[16].Value + ');' + "`n" +
+    '$0') 'emergency lanes'
+#     In the method that makes a junction lane (renamed in 5c), up to its closing brace.
+$methodAt = $out.IndexOf('private bool CreateNodeLaneVanilla(')
+$methodEnd = $out.IndexOf("`n`t`t}`n", $methodAt)
+$method = $out.Substring($methodAt, $methodEnd - $methodAt)
+$signal = Find-Once $method 'if \((\w+)\)\n\t+\{\n\t+if \(!m_LaneSignalData\.HasComponent\(' 'junction lane signal'
+$carLane = Find-Once $method '(\w+)\.m_Flags \|= CarLaneFlags\.Unsafe;' 'junction car lane'
+$edited = Edit-Once $method '(?m)^(\t+)LaneKey \w+ = new LaneKey\([^\n]*\);\n' (
+    '$1// TLM: the signal and the right of way of a lane for emergency vehicles.' + "`n" +
+    '$1TlmEmergencyRules(laneBuffer, owner, ref ' + $signal.Groups[1].Value + ', ref ' + $carLane.Groups[1].Value + ');' + "`n" +
+    '$0') 'emergency lane rules'
+$edited = Edit-Once $edited '(?m)^(\t+)Entity (\w+) = m_CommandBuffer\.CreateEntity\((\w+), \w+\);\n' (
+    '$0' +
+    '$1// TLM: marks a lane for emergency vehicles.' + "`n" +
+    '$1TlmMarkEmergency($3, laneBuffer, $2);' + "`n") 'emergency lane mark'
+# 5l. Raised islands (CustomLaneSystem.Islands.cs): in the same method, where the curve of a lane is
+#     settled and nothing is made yet. Its first pass is the lane itself, the others are what
+#     belongs to it. `owner`, `sourcePosition`, `targetPosition`, `group` and `isUnsafe` are
+#     parameter names.
+$pass = Find-Once $method 'for \(int (\w+) = 0; \1 <= \w+; \1\+\+\)' 'junction lane pass'
+$width = Find-Once $method 'NetLaneData (\w+) = m_NetLaneData\[' 'junction lane width'
+$laneKey = Find-Once $method 'new LaneKey\(\w+, \w+\.m_Prefab, (\w+)\)' 'junction lane flags'
+$edited = Edit-Once $edited '(?m)^(\t+)(\w+)\.m_Length = MathUtils\.Length\(\2\.m_Bezier\);\n' (
+    '$0' +
+    '$1// TLM: no lane leads over a raised island.' + "`n" +
+    '$1if (' + $pass.Groups[1].Value + ' == 0 && TlmOnIsland(jobIndex, laneBuffer, owner, sourcePosition, targetPosition, ' + $laneKey.Groups[1].Value + ', group, $2.m_Bezier, ' + $width.Groups[1].Value + '.m_Width, isUnsafe))' + "`n" +
+    '$1{' + "`n" +
+    '$1' + "`treturn false;`n" +
+    '$1}' + "`n") 'raised islands'
+#     ...and where the lane turns out to be the nearest one yet to a driveway at the junction.
+$join = Find-Once $method '(\w+)\.m_TargetCurve = (\w+);\n\t+\1\.m_TargetCurvePos = ([\w.]+);' 'driveway join'
+$edited = Edit-Once $edited ('(?m)^(\t+)if \((\w+) < ' + $join.Groups[1].Value + '\.m_Distance\)\n') (
+    '$1// TLM: no way from a driveway leads over a raised island.' + "`n" +
+    '$1if ($2 < ' + $join.Groups[1].Value + '.m_Distance && !TlmSideOnIsland(laneBuffer, owner, ' + $join.Groups[1].Value + ', ' + $join.Groups[2].Value + ', ' + $join.Groups[3].Value + ', ' + $laneKey.Groups[1].Value + '))' + "`n") 'driveways over islands'
+$out = $out.Remove($methodAt, $methodEnd - $methodAt).Insert($methodAt, $edited)
+
 [IO.File]::WriteAllText($dst, $out, (New-Object Text.UTF8Encoding $false))
 "wrote $dst"
 "  type handles rewritten: $handles"
 "  stack lists rewritten:  $stacks"
-"  TLM hooks inserted:     12"
+"  TLM hooks inserted:     27"
 "  lines: $(($out -split "`n").Length)"

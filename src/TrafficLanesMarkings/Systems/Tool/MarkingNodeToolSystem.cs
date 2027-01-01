@@ -6,6 +6,7 @@ using Game.Input;
 using Game.Net;
 using Game.Prefabs;
 using Game.Tools;
+using Game.UI;
 using Unity.Entities;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -27,10 +28,12 @@ namespace TrafficLanesMarkings.Systems.Tool
     ///   NodeSelected: dots shown; click a dot to start a line.
     ///   SourceSelected: click a second dot to create the line, or remove it if it exists.
     ///   AreaSelecting: placing the vertices of an area polygon.
+    ///   PlacingSymbol: a click on a lane places a symbol or text.
     ///
     /// Cancel (Esc) steps back one state. Every state transition is logged.
-    /// Area mode lives in MarkingNodeToolSystem.Area.cs, cursor hit-testing in
-    /// MarkingNodeToolSystem.HitTest.cs.
+    /// Area mode lives in MarkingNodeToolSystem.Area.cs, symbol mode in
+    /// MarkingNodeToolSystem.Symbols.cs, cursor hit-testing in
+    /// MarkingNodeToolSystem.HitTest.cs, dragging a dot in MarkingNodeToolSystem.Drag.cs.
     /// </summary>
     public partial class MarkingNodeToolSystem : TLMToolSystemBase
     {
@@ -45,12 +48,16 @@ namespace TrafficLanesMarkings.Systems.Tool
         {
             get
             {
+                if (IsDraggingDot) return "markings.drag";
                 switch (_state)
                 {
+                    case MarkingToolState.NodeSelected when _currentStyle.IsObjects() && !CurrentLook.HasModel: return "markings.objects";
                     case MarkingToolState.NodeSelected when _selectedEdge != Entity.Null: return "markings.edge";
                     case MarkingToolState.NodeSelected: return "markings.node";
                     case MarkingToolState.SourceSelected: return "markings.source";
+                    case MarkingToolState.AreaSelecting when DrawsIsland: return IslandHintKey;
                     case MarkingToolState.AreaSelecting: return "markings.area";
+                    case MarkingToolState.PlacingSymbol: return "markings.symbol";
                     default: return "markings";
                 }
             }
@@ -80,6 +87,9 @@ namespace TrafficLanesMarkings.Systems.Tool
         // Style for the next line drawn. Kept when the tool is closed and reopened within a
         // session, so a style picked once stays picked.
         private MarkingStyle _currentStyle = MarkingStyle.Solid;
+        // Its colour, width and settings, as the player set them for the next lines; a picked template
+        // has its own. Kept when the style changes: a style takes what it has a setting for.
+        private MarkingLineLook _currentLook;
         private ProxyAction _cycleStyleAction;
 
         private ProxyAction _enterAreaAction;
@@ -112,6 +122,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         public int SourceEndpointIndex => _sourceIdx;
         public int HoveredEndpointIndex => _hoverIdx;
         public MarkingStyle CurrentStyle => _currentStyle;
+        public MarkingLineLook CurrentLook => _lineTemplate != null ? _lineTemplate.look : _currentLook;
         public int CurrentAreaStyle => _currentAreaStyle;
         public int LastClickedLine => _lastClickedLine;
         public int LastClickedTick => _lastClickedTick;
@@ -131,12 +142,22 @@ namespace TrafficLanesMarkings.Systems.Tool
             log.Debug($"tool: UI set next-line style → {_currentStyle}");
         }
 
+        /// <summary>Sets the colour, width and settings of the next lines drawn. Like a plain style it
+        /// ends a picked template, whose style stays.</summary>
+        public void SetCurrentLook(MarkingLineLook look)
+        {
+            _currentLook = look;
+            _lineTemplate = null;
+            log.Debug($"tool: UI set next-line look → '{LineLooks.ToText(look)}'");
+        }
+
         /// <summary>Sets the fill style for the next closed area (the state the area-style hotkey
         /// cycles). A disabled style falls back to solid concrete. A plain style ends a picked
         /// template (the Templates part).</summary>
         public void SetCurrentAreaStyle(int styleId)
         {
             _fillTemplate = null;
+            _currentIsland = kNoIsland;
             _currentAreaStyle = math.clamp(styleId, 0, MarkingAreaEmissionSystem.kStyleCount - 1);
             if (!MarkingAreaEmissionSystem.IsStyleEnabled(_currentAreaStyle))
                 _currentAreaStyle = MarkingAreaEmissionSystem.kStyleSolidConcrete;
@@ -146,6 +167,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         protected override void OnCreate()
         {
             base.OnCreate();
+            _nameSystem = World.GetOrCreateSystemManaged<NameSystem>();
             // The actions stay disabled until OnToolActivated, so their keys aren't intercepted
             // while the tool is inactive.
             if (Mod.Settings != null)
@@ -155,6 +177,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 _cycleAreaStyleAction = Mod.Settings.GetAction(TLMSetting.CycleAreaStyle);
                 _copyAction = Mod.Settings.GetAction(TLMSetting.CopyMarkings);
                 _pasteAction = Mod.Settings.GetAction(TLMSetting.PasteMarkings);
+                _symbolModeAction = Mod.Settings.GetAction(TLMSetting.EnterSymbolMode);
             }
             CreateZoomBarrier();
             log.Info($"MarkingNodeToolSystem: OnCreate — toolID='{toolID}' registered with ToolSystem.tools (count={m_ToolSystem.tools.Count}), cycleStyleAction={(_cycleStyleAction != null ? "OK" : "NULL")}, enterAreaAction={(_enterAreaAction != null ? "OK" : "NULL")}, cycleAreaStyleAction={(_cycleAreaStyleAction != null ? "OK" : "NULL")}");
@@ -190,6 +213,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             if (_cycleAreaStyleAction != null) _cycleAreaStyleAction.shouldBeEnabled = enabled;
             if (_copyAction != null) _copyAction.shouldBeEnabled = enabled;
             if (_pasteAction != null) _pasteAction.shouldBeEnabled = enabled;
+            if (_symbolModeAction != null) _symbolModeAction.shouldBeEnabled = enabled;
         }
 
         private void ResetSelection()
@@ -208,6 +232,9 @@ namespace TrafficLanesMarkings.Systems.Tool
             _lastClickedLine = -1; // so a new selection doesn't expand a stale panel row
             _lastClickedTick++;
             _hoveredLineInGame = -1;
+            _lastClickedSymbol = -1;
+            ForgetSymbolHover();
+            ForgetDotDrag();
             ForgetPaste();
         }
 
@@ -215,7 +242,9 @@ namespace TrafficLanesMarkings.Systems.Tool
         /// the clicks afterwards.</summary>
         protected override void OnToolUpdate()
         {
-            _hoverIdx = (_state != MarkingToolState.Default && _state != MarkingToolState.AreaSelecting && HitSomething) ? FindHoveredEndpoint(CursorWorldPos) : -1;
+            if (UpdateDotDrag()) return;
+            UpdateSymbolInput();
+            _hoverIdx = (_state != MarkingToolState.Default && _state != MarkingToolState.AreaSelecting && _state != MarkingToolState.PlacingSymbol && HitSomething) ? FindHoveredEndpoint(CursorWorldPos) : -1;
             // Lines can change from the panel while an area is being drawn.
             if (_state == MarkingToolState.AreaSelecting) RefreshIntersectionAnchorsIfStale();
             _areaHover = (_state == MarkingToolState.AreaSelecting && HitSomething) ? FindHoveredAreaCandidate(CursorWorldPos) : AreaCandidate.None;
@@ -248,12 +277,14 @@ namespace TrafficLanesMarkings.Systems.Tool
             {
                 _currentAreaStyle = MarkingAreaEmissionSystem.NextEnabledStyle(_currentAreaStyle);
                 _fillTemplate = null;
+                _currentIsland = kNoIsland;
                 log.Debug($"tool: cycled area style → {_currentAreaStyle}");
             }
 
             // The area hotkey enters area mode, and pressing it again leaves without committing.
             if (_enterAreaAction != null && _enterAreaAction.WasPerformedThisFrame())
             {
+                LeaveSymbolMode();
                 if (_state == MarkingToolState.NodeSelected)
                 {
                     EnterAreaSelecting();
@@ -267,11 +298,12 @@ namespace TrafficLanesMarkings.Systems.Tool
             }
         }
 
-        /// <summary>Right-click in area mode undoes the last vertex, as in IMT. Outside area
-        /// mode it does nothing: lines are removed by repeating the create gesture (see
-        /// TogglePair).</summary>
+        /// <summary>Right-click puts back a dot that is being dragged, and in area mode undoes the
+        /// last vertex, as in IMT. Otherwise it does nothing: lines are removed by repeating the
+        /// create gesture (see TogglePair).</summary>
         protected override bool OnSecondaryClick()
         {
+            if (CancelDotDrag()) return true;
             if (_state != MarkingToolState.AreaSelecting) return false;
             AreaUndoVertex();
             return true;
@@ -297,10 +329,16 @@ namespace TrafficLanesMarkings.Systems.Tool
         /// from, and the base class closes the tool.</summary>
         protected override bool StepBack()
         {
+            if (CancelDotDrag()) return true;
             if (_state == MarkingToolState.AreaSelecting)
             {
                 log.Debug($"area: cancelled AreaSelecting via Esc (had {_areaPolygon.Count} vertices)");
                 LeaveAreaSelecting();
+                return true;
+            }
+            if (_state == MarkingToolState.PlacingSymbol)
+            {
+                LeaveSymbolMode();
                 return true;
             }
             if (_state == MarkingToolState.SourceSelected)
@@ -320,6 +358,8 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         protected override void OnClick()
         {
+            if (IsDraggingDot) return;
+            _shownEdge = Entity.Null;
             bool hitSomething = HitSomething;
             Entity hitEntity = HitEntity;
             bool hitNode = HoveredNode != Entity.Null;
@@ -343,6 +383,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                     {
                         _sourceIdx = _hoverIdx;
                         _state = MarkingToolState.SourceSelected;
+                        PressDot(_sourceIdx);
                         log.Debug($"tool: source endpoint chosen — idx={_sourceIdx} edge=#{_endpoints[_sourceIdx].edge.Index} gap={_endpoints[_sourceIdx].gapIndex}");
                     }
                     else if (hitNode && hitEntity != _selectedNode)
@@ -388,6 +429,10 @@ namespace TrafficLanesMarkings.Systems.Tool
                     else
                         AreaAddVertex(_areaHover);
                     break;
+
+                case MarkingToolState.PlacingSymbol:
+                    ClickSymbol();
+                    break;
             }
         }
 
@@ -420,10 +465,11 @@ namespace TrafficLanesMarkings.Systems.Tool
             _state = MarkingToolState.NodeSelected;
         }
 
-        /// <summary>Forgets a half-picked line and a fill being drawn: both refer to the dots
-        /// and lines as they were.</summary>
+        /// <summary>Forgets a half-picked line, a fill being drawn and a dot being dragged: they
+        /// refer to the dots and lines as they were.</summary>
         private void DropUnfinished()
         {
+            CancelDotDrag();
             if (_state == MarkingToolState.SourceSelected) DropSource();
             if (_state == MarkingToolState.AreaSelecting) LeaveAreaSelecting();
         }
@@ -446,6 +492,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             RefreshIntersectionAnchors();
             _lastClickedLine = -1; // collapses the panel row that was open
             _lastClickedTick++;
+            _lastClickedSymbol = -1;
+            _lastSymbolTick++;
             _hoveredLineInGame = -1;
             _hoveredAreaInGame = -1;
         }
@@ -467,10 +515,15 @@ namespace TrafficLanesMarkings.Systems.Tool
                 bool swappedSides = LineStartsAt(p, dst) && LineEndsAt(p, src);
                 if (sameDirection || swappedSides)
                 {
-                    log.Debug($"tool: toggled OFF line #{i} on node #{_selectedNode.Index}");
-                    buf.RemoveAt(i);
-                    MarkingTopologySystem.OnLineRemoved(EntityManager, _selectedNode, i);
-                    EntityManager.MarkUpdated(_selectedNode);
+                    int index = i;
+                    // The outline of an island can follow the line.
+                    if (!ChangeDrawing(() =>
+                    {
+                        EntityManager.GetBuffer<MarkingLine>(_selectedNode).RemoveAt(index);
+                        MarkingTopologySystem.OnLineRemoved(EntityManager, _selectedNode, index);
+                        EntityManager.MarkUpdated(_selectedNode);
+                    }, () => TogglePair(src, dst))) return;
+                    log.Debug($"tool: toggled OFF line #{index} on node #{_selectedNode.Index}");
                     if (_selectedEdge != Entity.Null && ShiftHeld) ToggleLineAlongStretch(p, added: false);
                     return;
                 }
@@ -488,6 +541,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 // fitted to the two dots.
                 curvature = _lineTemplate != null ? _lineTemplate.curvature
                     : _selectedEdge != Entity.Null ? RoadLineCurvature(src, dst) : MarkingCurveBuilder.AdaptivePullFactor(src, dst),
+                look = CurrentLook,
             };
             buf = EntityManager.GetBuffer<MarkingLine>(_selectedNode);
             buf.Add(line);

@@ -50,16 +50,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         // How far a raised road may move up or down, in metres.
         private const float kHeightTolerance = 0.5f;
 
-        // What the game compares when it asks whether two roads are raised alike.
-        private static readonly CompositionFlags s_HeightKinds = new CompositionFlags(
-            CompositionFlags.General.Elevated | CompositionFlags.General.Tunnel,
-            CompositionFlags.Side.Raised | CompositionFlags.Side.Lowered,
-            CompositionFlags.Side.Raised | CompositionFlags.Side.Lowered);
-
         private EntityQuery _previewEdgeQuery;
-
-        /// <summary>Whether the tool removes nodes; it adds them otherwise.</summary>
-        public bool RemoveMode { get; private set; }
 
         // The node a click would remove, or Entity.Null, and its roads as seen in the direction
         // of the joined road: the first ends there, the second starts there.
@@ -71,15 +62,6 @@ namespace TrafficLanesMarkings.Systems.Tool
         // The node under the cursor whose preview showed that it cannot be removed, and why.
         private Entity _refusedNode;
         private string _refusedWhy;
-
-        /// <summary>Picks the mode, from the tool's window.</summary>
-        public void SetRemoveMode(bool remove)
-        {
-            if (RemoveMode == remove) return;
-            RemoveMode = remove;
-            _refusedNode = Entity.Null;
-            ShowMessage(null);
-        }
 
         private void UpdateNodeHover()
         {
@@ -132,7 +114,11 @@ namespace TrafficLanesMarkings.Systems.Tool
             var endsA = EntityManager.GetComponentData<Edge>(a);
             var endsB = EntityManager.GetComponentData<Edge>(b);
             if ((endsA.m_Start != node && endsA.m_End != node) || (endsB.m_Start != node && endsB.m_End != node)) return kMessageRemoveCount;
-            if (HasOwner(node) || HasOwner(a) || HasOwner(b)) return kMessageRemoveOwned;
+            if (BuildingRoads.IsLocked(EntityManager, node)) return kMessageRemoveOwned;
+            string owned = CheckOwnerToRemake(a, kMessageRemoveOwned) ?? CheckOwnerToRemake(b, kMessageRemoveOwned);
+            if (owned != null) return owned;
+            if (OwnerOf(a) != OwnerOf(b) || (HasOwner(node) && OwnerOf(node) != OwnerOf(a))) return kMessageBuildingMixed;
+            if (IsBoughtUpgrade(a) != IsBoughtUpgrade(b)) return kMessageRemoveDifferent;
             Entity prefab = EntityManager.GetComponentData<PrefabRef>(a).m_Prefab;
             if (!CanJoin(a, prefab) || !CanJoin(b, EntityManager.GetComponentData<PrefabRef>(b).m_Prefab)
                 || !EntityManager.TryGetComponent(prefab, out NetGeometryData geometry)) return kMessageRemoveUnsupported;
@@ -168,14 +154,11 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         private float LengthOf(Entity edge) => MathUtils.Length(EntityManager.GetComponentData<Curve>(edge).m_Bezier.xz);
 
-        private bool HasOwner(Entity entity)
-            => EntityManager.TryGetComponent(entity, out Owner owner) && owner.m_Owner != Entity.Null;
+        private bool HasOwner(Entity entity) => RoadDefinitions.HasOwner(EntityManager, entity);
 
         /// <summary>Also false for a road with other networks built into it: they would have to
         /// be joined as well.</summary>
-        private bool CanJoin(Entity edge, Entity prefab)
-            => CanSplit(edge, prefab)
-               && !(EntityManager.TryGetBuffer(edge, true, out DynamicBuffer<Game.Net.SubNet> subNets) && subNets.Length > 0);
+        private bool CanJoin(Entity edge, Entity prefab) => RoadDefinitions.CanMakeAgain(EntityManager, edge, prefab);
 
         private bool AreConnected(Entity from, Entity to)
         {
@@ -189,26 +172,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             return false;
         }
 
-        /// <summary>Same upgrades, and the same trees and other replaced parts, on the same side
-        /// as seen along the joined road.</summary>
-        private bool SameUpgrades(JoinedPart first, JoinedPart second)
-        {
-            EntityManager.TryGetComponent(first.edge, out Upgraded a);
-            EntityManager.TryGetComponent(second.edge, out Upgraded b);
-            if (first.Seen(a.m_Flags) != second.Seen(b.m_Flags)) return false;
-
-            bool hasA = EntityManager.TryGetBuffer(first.edge, true, out DynamicBuffer<SubReplacement> partsA);
-            bool hasB = EntityManager.TryGetBuffer(second.edge, true, out DynamicBuffer<SubReplacement> partsB);
-            int count = hasA ? partsA.Length : 0;
-            if (count != (hasB ? partsB.Length : 0)) return false;
-            for (int i = 0; i < count; i++)
-            {
-                bool found = false;
-                for (int j = 0; j < count && !found; j++) found = first.Seen(partsA[i]).Equals(second.Seen(partsB[j]));
-                if (!found) return false;
-            }
-            return true;
-        }
+        /// <summary>See <see cref="JoinedPart.HasSameUpgrades"/>.</summary>
+        private bool SameUpgrades(JoinedPart first, JoinedPart second) => first.HasSameUpgrades(EntityManager, second);
 
         private Elevation ElevationOf(Entity entity)
         {
@@ -216,19 +181,15 @@ namespace TrafficLanesMarkings.Systems.Tool
             return elevation;
         }
 
-        /// <summary>Whether the road is on the ground, raised, lowered, a bridge or a tunnel;
-        /// raised and lowered for each side.</summary>
-        private CompositionFlags HeightKind(JoinedPart part, NetGeometryData geometry)
-        {
-            var ends = EntityManager.GetComponentData<Edge>(part.edge);
-            return part.Seen(NetCompositionHelpers.GetElevationFlags(ElevationOf(ends.m_Start), ElevationOf(part.edge), ElevationOf(ends.m_End), geometry)) & s_HeightKinds;
-        }
+        /// <summary>See <see cref="JoinedPart.HeightKind"/>.</summary>
+        private CompositionFlags HeightKind(JoinedPart part, NetGeometryData geometry) => part.HeightKind(EntityManager, geometry);
 
         /// <summary>One curve from the start of the first road to the end of the second. It
         /// leaves and arrives in the old directions, so the two far junctions keep their shape.
         /// The game's own join where that follows the two roads, as it does after a split;
-        /// otherwise an estimate, and on a bend the road shifts a little.</summary>
-        private static Bezier4x3 JoinCurves(Bezier4x3 first, Bezier4x3 second)
+        /// otherwise an estimate, and on a bend the road shifts a little. Shared with the
+        /// Roundabout builder.</summary>
+        internal static Bezier4x3 JoinCurves(Bezier4x3 first, Bezier4x3 second)
         {
             if (TryJoinExactly(first, second, out var joined)) return joined;
             float reach = math.distance(first.a, second.d) * kHandleReach;
@@ -300,7 +261,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 if (!KeepsHeight(curve, MathUtils.Position(first, 0.5f)) || !KeepsHeight(curve, first.d)
                     || !KeepsHeight(curve, MathUtils.Position(second, 0.5f))) return kMessageRemoveHeight;
             }
-            return GetAllowApply() ? null : kMessageRemoveRefused;
+            return IsAllowed() ? null : kMessageRemoveRefused;
         }
 
         private bool StandsFor(Entity previewNode, Entity node)
@@ -334,25 +295,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             // The road whose direction is kept: what the new road takes from one of the two is
             // read there, so left and right are right as they are.
             Entity kept = _first.turned ? _second.edge : _first.edge;
-            // Without CreationFlags.SubElevation, which marks the road as one to pay for
-            // (TempFlags.Essential, CostSystem): it is there already.
-            EntityManager.TryGetComponent(kept, out PseudoRandomSeed seed);
-            Entity definition = commandBuffer.CreateEntity();
-            commandBuffer.AddComponent(definition, new CreationDefinition
-            {
-                m_Prefab = EntityManager.GetComponentData<PrefabRef>(kept).m_Prefab,
-                m_RandomSeed = seed.m_Seed,
-            });
-            commandBuffer.AddComponent(definition, default(Updated));
-            if (EntityManager.TryGetComponent(kept, out Upgraded upgraded)) commandBuffer.AddComponent(definition, upgraded);
-            if (EntityManager.TryGetComponent(kept, out NetCustomColorVariation color))
-                commandBuffer.AddComponent(definition, new ColorVariationDefinition { m_ColorSet = color.m_ColorSet });
-            if (EntityManager.TryGetBuffer(kept, true, out DynamicBuffer<SubReplacement> parts))
-            {
-                var target = commandBuffer.AddBuffer<SubReplacement>(definition);
-                for (int i = 0; i < parts.Length; i++) target.Add(parts[i]);
-            }
-
+            Entity definition = WriteSameRoad(commandBuffer, kept);
             var curve = JoinCurves(_first.Curve(EntityManager), _second.Curve(EntityManager));
             var course = MakeCourse(curve, _first.StartNode(EntityManager), _second.EndNode(EntityManager));
             course.m_StartPosition.m_Elevation = _first.Seen(ElevationOf(course.m_StartPosition.m_Entity).m_Elevation);
@@ -367,43 +310,18 @@ namespace TrafficLanesMarkings.Systems.Tool
                 course.m_StartPosition.m_Flags |= CoursePosFlags.HalfAlign;
             if (_second.IsHalfAligned(EntityManager, atStart: false))
                 course.m_EndPosition.m_Flags |= CoursePosFlags.HalfAlign;
+            KeepLevel(ref course, kept);
             commandBuffer.AddComponent(definition, course);
         }
 
-        private void WriteDelete(EntityCommandBuffer commandBuffer, Entity edge)
-        {
-            var ends = EntityManager.GetComponentData<Edge>(edge);
-            Entity definition = commandBuffer.CreateEntity();
-            commandBuffer.AddComponent(definition, new CreationDefinition
-            {
-                m_Original = edge,
-                m_Flags = CreationFlags.Delete | CreationFlags.Hidden,
-            });
-            commandBuffer.AddComponent(definition, default(Updated));
-            commandBuffer.AddComponent(definition, MakeCourse(EntityManager.GetComponentData<Curve>(edge).m_Bezier, ends.m_Start, ends.m_End));
-        }
+        /// <summary>Starts the definition of a road like <paramref name="edge"/>, with its owner,
+        /// type, upgrades, colour and trees; the course is up to the caller, with
+        /// <see cref="KeepLevel(ref NetCourse, Entity)"/>.</summary>
+        private Entity WriteSameRoad(EntityCommandBuffer commandBuffer, Entity edge)
+            => RoadDefinitions.WriteSameRoad(EntityManager, commandBuffer, edge, OwnerOf(edge), UpgradesToRemake(edge), IsBoughtUpgrade(edge));
 
-        private static NetCourse MakeCourse(Bezier4x3 curve, Entity start, Entity end)
-            => new NetCourse
-            {
-                m_Curve = curve,
-                m_Length = MathUtils.Length(curve),
-                m_FixedIndex = -1,
-                m_StartPosition = new CoursePos
-                {
-                    m_Entity = start,
-                    m_Position = curve.a,
-                    m_Rotation = NetUtils.GetNodeRotation(MathUtils.StartTangent(curve)),
-                    m_ParentMesh = -1,
-                },
-                m_EndPosition = new CoursePos
-                {
-                    m_Entity = end,
-                    m_Position = curve.d,
-                    m_Rotation = NetUtils.GetNodeRotation(MathUtils.EndTangent(curve)),
-                    m_CourseDelta = 1f,
-                    m_ParentMesh = -1,
-                },
-            };
+        private void WriteDelete(EntityCommandBuffer commandBuffer, Entity edge) => RoadDefinitions.WriteDelete(EntityManager, commandBuffer, edge);
+
+        private static NetCourse MakeCourse(Bezier4x3 curve, Entity start, Entity end) => RoadDefinitions.Course(curve, start, end);
     }
 }

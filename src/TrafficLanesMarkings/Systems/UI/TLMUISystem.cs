@@ -91,11 +91,16 @@ namespace TrafficLanesMarkings.Systems.UI
             CreateTrigger("ToggleVanillaMarkings", OnToggleVanillaMarkings);
             CreateToolbarBindings();
             CreateOverlayBindings();
+            CreateKeyBindingBindings();
+            CreateGuideBindings();
             CreateSpeedBindings();
             CreateCityBindings();
             CreateTrafficLightBindings();
             CreateAdjustRoadsBindings();
             CreateEditNetworkBindings();
+            CreateJunctionShapeBindings();
+            CreateRoadDressingBindings();
+            CreateRoundaboutBindings();
             CreateTrigger<int>("SetCurrentStyle", OnSetCurrentStyle);
             CreateTrigger<int>("SetCurrentAreaStyle", OnSetCurrentAreaStyle);
             CreateTrigger<int>("TogglePinLineStyle", OnTogglePinLineStyle);
@@ -111,9 +116,12 @@ namespace TrafficLanesMarkings.Systems.UI
             CreateTrigger<int>("ClearHoveredArea", OnClearHoveredArea);
             CreateMarkingRuleBindings();
             CreateMarkingRoadBindings();
+            CreateMarkingLookBindings();
+            CreateLineObjectBindings();
             CreateMarkingClipboardBindings();
             CreateMarkingPresetBindings();
             CreateMarkingTemplateBindings();
+            CreateMarkingSymbolBindings();
 
             log.Info("TLMUISystem: bindings registered");
         }
@@ -160,15 +168,21 @@ namespace TrafficLanesMarkings.Systems.UI
                 _panelState.Value = BuildPanelState(isActive, node, edge);
             }
 
+            RefreshMarkingSymbols(isActive, node);
             RefreshScreenPoints(node);
             RefreshToolbar();
             RefreshUiOptions();
+            RefreshKeyBindings();
+            RefreshToolGuide();
             RefreshToolHint();
             RefreshSpeedPalette();
             RefreshCityWindow();
             RefreshTimedLights();
             RefreshAdjustRoads();
             RefreshEditNetwork();
+            RefreshJunctionShape();
+            RefreshRoadDressing();
+            RefreshRoundabout();
             RefreshWorldIcons();
         }
 
@@ -179,9 +193,12 @@ namespace TrafficLanesMarkings.Systems.UI
             h.Add(isActive ? (int)_tool.ToolState : 0);
             h.Add(isActive ? _tool.AreaPolygon.Count : 0);
             h.Add(_tool.CurrentAreaStyle);
+            h.Add(_tool.CurrentIsland);
             h.Add(node != Entity.Null ? node.Index : -1);
             h.Add((int)_tool.CurrentStyle);
+            h.Add(_tool.CurrentLook.GetHashCode());
             h.Add(IsVanillaHidden(node));
+            h.Add(CanResetMarkings(node));
             h.Add(_tool.LastClickedLine);
             h.Add(_tool.LastClickedTick);
             h.Add(_tool.HoveredLineInGame);
@@ -200,6 +217,7 @@ namespace TrafficLanesMarkings.Systems.UI
                 {
                     h.Add(lines[i].style);
                     h.Add(lines[i].curvature);
+                    lines[i].look.AddTo(ref h);
                 }
                 if (EntityManager.HasBuffer<MarkingSegment>(node))
                 {
@@ -230,6 +248,10 @@ namespace TrafficLanesMarkings.Systems.UI
                     h.Add(areas[a].fillAngleDeg);
                     h.Add(areas[a].fillSpacingM);
                     h.Add(areas[a].fillLineStyle);
+                    h.Add((uint)areas[a].islandSurface);
+                    h.Add(areas[a].islandHeightM);
+                    h.Add(areas[a].kerbWidthM);
+                    h.Add(areas[a].cornerRadiusM);
                 }
                 if (EntityManager.HasBuffer<MarkingAreaPiece>(node))
                 {
@@ -254,9 +276,12 @@ namespace TrafficLanesMarkings.Systems.UI
                 toolState = isActive ? (int)_tool.ToolState : 0,
                 areaVertexCount = isActive ? _tool.AreaPolygon.Count : 0,
                 currentAreaStyle = _tool.CurrentAreaStyle,
+                currentIsland = _tool.CurrentIsland,
                 selectedNodeIndex = node != Entity.Null ? node.Index : -1,
                 currentStyle = (int)_tool.CurrentStyle,
+                currentLook = LineLooks.ToText(_tool.CurrentLook),
                 vanillaHidden = IsVanillaHidden(node),
+                canResetMarkings = CanResetMarkings(node),
                 // Line or area under the cursor in the world (-1 = none), so React can highlight
                 // the matching row.
                 lastClickedLine = _tool.LastClickedLine,
@@ -315,6 +340,7 @@ namespace TrafficLanesMarkings.Systems.UI
                     {
                         lineIndex = i,
                         style = line.style,
+                        look = LineLooks.ToText(line.look),
                         // Integer percent of [0, kMaxPullFactor]; 50% is the 0.4 default pull.
                         curv = (int)math.round(math.saturate(math.abs(line.curvature) / MarkingCurveBuilder.kMaxPullFactor) * 100f),
                         segments = segScratch.ToArray(),
@@ -356,6 +382,10 @@ namespace TrafficLanesMarkings.Systems.UI
                         fillAngle = (int)math.round(area.fillAngleDeg),
                         fillSpacing = area.fillSpacingM,
                         fillLineStyle = area.fillLineStyle,
+                        islandSurface = (int)area.islandSurface,
+                        islandHeight = area.islandHeightM,
+                        kerbWidth = area.kerbWidthM,
+                        cornerRadius = area.cornerRadiusM,
                     };
                 }
             }

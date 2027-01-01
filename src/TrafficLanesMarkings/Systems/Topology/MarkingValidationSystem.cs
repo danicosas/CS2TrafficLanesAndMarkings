@@ -20,8 +20,8 @@ namespace TrafficLanesMarkings.Systems.Topology
     /// fills, dot offsets, and the road's marking settings (<see cref="MarkingApproach"/>). They
     /// name the road, and the dot by its number, so the same goes for a dot the road no longer
     /// has because its lanes changed. A line on a dot whose number still exists stays. A fill
-    /// goes whole when one of its corners goes, also a corner on a crossing with a removed line.
-    /// Lines and fills are counted for the notice (<see cref="DroppedSettings"/>).
+    /// goes whole when one of its corners goes, also a corner on a crossing with a removed line. A
+    /// symbol goes with its lane. All of it is counted for the notice (<see cref="DroppedSettings"/>).
     ///
     /// Looks at junctions that change this frame (<see cref="ChangedJunctions"/>). And once after
     /// a load at every junction with drawings, for cities saved before this system existed; that
@@ -57,6 +57,7 @@ namespace TrafficLanesMarkings.Systems.Topology
             {
                 ComponentType.ReadOnly<MarkingLine>(), ComponentType.ReadOnly<MarkingArea>(),
                 ComponentType.ReadOnly<MarkingPointOffset>(), ComponentType.ReadOnly<MarkingApproach>(),
+                ComponentType.ReadOnly<MarkingSymbol>(),
             };
             var notTempDeleted = new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() };
             _drawnJunctions = GetEntityQuery(new EntityQueryDesc
@@ -120,7 +121,7 @@ namespace TrafficLanesMarkings.Systems.Topology
                     }
                 }
             }
-            int removed = MarkingTopologySystem.RemoveDrawings(em, node, _lines, _areas);
+            int removed = MarkingTopologySystem.RemoveDrawings(em, node, _lines, _areas) + RemoveSymbols(node);
             if (!loaded) DroppedSettings.Add(DroppedKind.RoadDrawing, removed);
 
             // Fetched for writing only to remove: that marks the buffer changed, and the marking
@@ -149,10 +150,32 @@ namespace TrafficLanesMarkings.Systems.Topology
                 // As the panel's switch leaves it: no buffer when no road has a setting.
                 if (approaches > 0 && em.GetBuffer<MarkingApproach>(node, isReadOnly: true).Length == 0) em.RemoveComponent<MarkingApproach>(node);
             }
+            if (!loaded)
+            {
+                DroppedSettings.Add(DroppedKind.MovedDot, offsets);
+                DroppedSettings.Add(DroppedKind.CrosswalkStyle, approaches);
+            }
             if (removed + offsets + approaches == 0) return;
             // The tool may have this junction selected, with a line or fill half drawn.
             _markingTool.RefreshSelection(node);
-            log.Info($"junction markings: node {node.Index}: {removed} line(s) and fill(s), {offsets} dot offset(s) and {approaches} road setting(s) dropped{(loaded ? " after loading" : "")}, their road was removed or its lanes changed");
+            log.Info($"junction markings: node {node.Index}: {removed} line(s), fill(s) and symbol(s), {offsets} dot offset(s) and {approaches} road setting(s) dropped{(loaded ? " after loading" : "")}, their road was removed or its lanes changed");
+        }
+
+        /// <summary>Removes the symbols on roads that are gone or have no lane there any
+        /// more.</summary>
+        private int RemoveSymbols(Entity node)
+        {
+            var em = EntityManager;
+            int removed = 0;
+            for (int i = MarkingSymbolUtils.Count(em, node) - 1; i >= 0; i--)
+            {
+                var symbol = em.GetBuffer<MarkingSymbol>(node, isReadOnly: true)[i];
+                if (LaneConnectorUtils.EdgeMeetsNode(em, node, symbol.edge)
+                    && (!AreLanesKnown(symbol.edge) || MarkingSymbolUtils.HasLane(em, symbol))) continue;
+                em.GetBuffer<MarkingSymbol>(node).RemoveAt(i);
+                removed++;
+            }
+            return removed;
         }
 
         /// <summary>The road is gone, or its lanes no longer have the dot.</summary>

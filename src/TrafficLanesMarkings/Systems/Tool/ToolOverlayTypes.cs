@@ -115,6 +115,37 @@ namespace TrafficLanesMarkings.Systems.Tool
         SignalProgramRunning = 66,
         /// <summary>Gives the junction back to the game's own cycle.</summary>
         SignalAuto = 67,
+        /// <summary>Beside a crossing's light: it follows the vehicle lights, or is set by
+        /// hand.</summary>
+        SignalCrossingAuto = 68,
+        SignalCrossingByHand = 69,
+        /// <summary>Vehicle Restrictions: cars (private traffic) and heavy trucks discouraged by
+        /// the player, and bicycles allowed and banned.</summary>
+        VehicleCarDiscouraged = 70,
+        VehicleTruckDiscouraged = 71,
+        VehicleBicycle = 72,
+        VehicleBicycleBanned = 73,
+        /// <summary>Manual and Timed Traffic Lights, behind the car lights of a road: its buses or
+        /// trams follow the car lights or have lights of their own; trams that share a lane with
+        /// other vehicles cannot have any.</summary>
+        SignalBusFollows = 74,
+        SignalBusOwn = 75,
+        SignalTramFollows = 76,
+        SignalTramOwn = 77,
+        SignalTramShared = 78,
+        /// <summary>Vehicle Restrictions: the road is a private street, and one that takes through
+        /// traffic like any other.</summary>
+        VehiclePrivateStreet = 79,
+        VehicleThroughStreet = 80,
+        /// <summary>Train Signals: a signal that shows the track is free, one that shows it is taken,
+        /// and one where the player holds the trains.</summary>
+        TrainSignalGo = 81,
+        TrainSignalStop = 82,
+        TrainSignalHeld = 83,
+        /// <summary>Junction Restrictions: traffic waits until there is room behind the junction, as
+        /// the game has it, and the player lets it drive in anyway.</summary>
+        EnterBlockedOff = 84,
+        EnterBlockedOn = 85,
     }
 
     /// <summary>An icon anchored to a point in the world. Tools hand these to the UI system

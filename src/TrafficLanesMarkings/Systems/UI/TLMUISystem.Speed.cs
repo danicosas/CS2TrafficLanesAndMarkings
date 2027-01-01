@@ -41,21 +41,23 @@ namespace TrafficLanesMarkings.Systems.UI
             var vm = new ToolboxLayoutVM { x = System.Math.Max(0, x), y = System.Math.Max(0, y) };
             if (Mod.Settings != null)
             {
-                Mod.Settings.SpeedPaletteLayout = $"{vm.x},{vm.y}";
+                Mod.Settings.SpeedPaletteLayout = PlaceText(vm);
                 Mod.Settings.Apply();
             }
             _speedPaletteLayout.Value = vm;
         }
 
-        /// <summary>"x,y", or the default (x = -1: never placed) for anything else.</summary>
+        /// <summary>"x,y" and the interface scale, 100 when it is missing (PlaceText), or the
+        /// default (x = -1: never placed) for anything else.</summary>
         private static ToolboxLayoutVM ParseSpeedPaletteLayout(string value)
         {
             var vm = new ToolboxLayoutVM();
             if (string.IsNullOrEmpty(value)) return vm;
             var parts = value.Split(',');
-            if (parts.Length != 2) return vm;
+            if (parts.Length != 2 && parts.Length != 3) return vm;
             if (!int.TryParse(parts[0], out int x) || !int.TryParse(parts[1], out int y)) return vm;
             if (x < 0 || y < 0) return vm;
+            if (parts.Length == 3 && int.TryParse(parts[2], out int scale) && scale > 0) vm.scale = scale;
             vm.x = x;
             vm.y = y;
             return vm;

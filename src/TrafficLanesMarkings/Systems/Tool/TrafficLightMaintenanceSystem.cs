@@ -15,7 +15,8 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// because an options button runs outside the frame phase where roads may be changed.
     /// It writes the game's flags only and records no choice per junction: whether lights
     /// come back at a junction that is rebuilt later is the "automatically add traffic
-    /// lights" policy's business.
+    /// lights" policy's business. A junction with a manual setting or a timed program keeps
+    /// its lights.
     /// </summary>
     public partial class TrafficLightMaintenanceSystem : GameSystemBase
     {
@@ -48,18 +49,20 @@ namespace TrafficLanesMarkings.Systems.Tool
             if (!_removeAllRequested) return;
             _removeAllRequested = false;
 
-            int removed = 0, kept = 0;
+            int removed = 0, kept = 0, programs = 0;
             // SetLights adds components, so the query result is copied before the loop.
             using var nodes = _lightsQuery.ToEntityArray(Allocator.Temp);
             for (int i = 0; i < nodes.Length; i++)
             {
-                if (TrafficLightUtils.GetState(EntityManager, nodes[i]) == JunctionLightState.On
+                if (TrafficLightUtils.IsProtected(EntityManager, nodes[i]))
+                    programs++;
+                else if (TrafficLightUtils.GetState(EntityManager, nodes[i]) == JunctionLightState.On
                     && TrafficLightUtils.SetLights(EntityManager, nodes[i], on: false, remember: false))
                     removed++;
                 else
                     kept++;
             }
-            log.Info($"remove all traffic lights: {removed} junctions switched off, {kept} left alone (level crossings and other fixed signals)");
+            log.Info($"remove all traffic lights: {removed} junctions switched off, {kept} left alone (level crossings and other fixed signals), {programs} kept because they have a manual or timed program");
         }
     }
 }

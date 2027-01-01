@@ -5,6 +5,7 @@ using Game.Net;
 using Game.Tools;
 using Unity.Entities;
 using TrafficLanesMarkings.Components;
+using TrafficLanesMarkings.Systems.UI;
 using TrafficLanesMarkings.Utilities;
 
 namespace TrafficLanesMarkings.Systems.Lanes
@@ -25,6 +26,10 @@ namespace TrafficLanesMarkings.Systems.Lanes
     /// (Modification3). A junction that lost entries and that the game did not tag is tagged
     /// here: the lane system builds only tagged junctions, and would leave its lanes as the
     /// dropped entries made them.
+    ///
+    /// Also while the game or another mod builds the lanes: it reads TLM's settings and the roads,
+    /// no lanes, and the rule "enter a blocked junction" counts then as well. Nothing is tagged in
+    /// that case, because no lane follows from the entries and the other lane system has run by now.
     /// </summary>
     public partial class LaneConnectorValidationSystem : GameSystemBase
     {
@@ -61,7 +66,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
             {
                 int removed = LaneConnectorUtils.RemoveStale(EntityManager, node);
                 if (removed == 0) continue;
-                EntityManager.MarkUpdated(node);
+                if (TLMUISystem.TlmBuildsLanes()) EntityManager.MarkUpdated(node);
                 Mod.log.Info($"lane rules: node {node.Index}: {removed} dropped, their road was removed or its lanes changed");
             }
         }

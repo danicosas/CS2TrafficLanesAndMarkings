@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using Unity.Entities;
+using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
+using TrafficLanesMarkings.Systems.Lanes;
 using TrafficLanesMarkings.Systems.Signals;
 using TrafficLanesMarkings.Systems.Tool;
 using TrafficLanesMarkings.Utilities;
@@ -17,12 +19,15 @@ namespace TrafficLanesMarkings.Systems.UI
         private ValueBindingHelper<ToolboxLayoutVM> _timedLightsLayout;
         private ulong _lastTimedLightsHash;
         private TimedTrafficLightToolSystem _timedTool;
+        private SignalHeadSystem _signalHeads;
         private readonly List<Entity> _groupScratch = new List<Entity>();
         private readonly List<SignalApproach> _approachScratch = new List<SignalApproach>();
+        private readonly List<TurnLight> _turnLightScratch = new List<TurnLight>();
 
         private void CreateTrafficLightBindings()
         {
             _timedTool = World.GetOrCreateSystemManaged<TimedTrafficLightToolSystem>();
+            _signalHeads = World.GetOrCreateSystemManaged<SignalHeadSystem>();
             _timedLights = CreateBinding("GetTimedLights", new TimedLightsVM());
             _timedLightsLayout = CreateBinding("GetTimedLightsLayout", ParseSpeedPaletteLayout(Mod.Settings?.TimedLightsLayout));
             CreateTrigger<int>("TlCreate", preset => _timedTool.CreateProgram((TrafficLightPreset)preset));
@@ -34,6 +39,12 @@ namespace TrafficLanesMarkings.Systems.UI
             CreateTrigger<int, int>("TlMoveStep", (index, direction) => _timedTool.MoveStep(index, direction));
             CreateTrigger<int, string>("TlRenameStep", (index, name) => _timedTool.RenameStep(index, name));
             CreateTrigger<int, int, int>("TlSetStepTimes", (index, min, max) => _timedTool.SetStepTimes(index, min, max));
+            CreateTrigger<int, int>("TlSetStepChange", (index, change) => _timedTool.SetStepChange(index, (TrafficLightStepChange)change));
+            // In thousandths, as whole numbers.
+            CreateTrigger<int, int>("TlSetStepSensitivity", (index, thousandths) => _timedTool.SetStepSensitivity(index, thousandths / 1000f));
+            CreateTrigger("TlSetCrossingsAuto", () => _timedTool.SetCrossingsAuto());
+            // SignalVehicles: Buses or Trams.
+            CreateTrigger<int, bool>("TlSetOwnLights", (vehicles, on) => _timedTool.SetOwnLights((SignalVehicles)vehicles, on));
             CreateTrigger<bool>("TlSetRunning", on => _timedTool.SetRunning(on));
             CreateTrigger<bool>("TlSetTest", on => _timedTool.SetTest(on));
             CreateTrigger("TlSkip", () => _timedTool.Skip());
@@ -53,7 +64,7 @@ namespace TrafficLanesMarkings.Systems.UI
             var vm = new ToolboxLayoutVM { x = System.Math.Max(0, x), y = System.Math.Max(0, y) };
             if (Mod.Settings != null)
             {
-                Mod.Settings.TimedLightsLayout = $"{vm.x},{vm.y}";
+                Mod.Settings.TimedLightsLayout = PlaceText(vm);
                 Mod.Settings.Apply();
             }
             _timedLightsLayout.Value = vm;
@@ -80,6 +91,9 @@ namespace TrafficLanesMarkings.Systems.UI
                 h.Add(tool.RemoveArmed);
                 h.Add(tool.GroupMode);
                 h.Add(tool.Clipboard != null);
+                h.Add(TlmBuildsLanes());
+                // The traffic lights on the posts follow an edit a moment later.
+                h.Add(_signalHeads.Version);
                 if (TrafficLightProgramUtils.HasProgram(em, node))
                 {
                     var program = TrafficLightProgramUtils.Get(em, node);
@@ -100,6 +114,15 @@ namespace TrafficLanesMarkings.Systems.UI
             _timedLights.Value = selected ? BuildTimedLights(node) : new TimedLightsVM { active = active };
         }
 
+        /// <summary>False while the game's or another mod's lane system builds the lanes: nothing
+        /// that CustomLaneSystem applies works then. The pedestrian crossings of a level crossing get
+        /// no lights, for example (CustomLaneSystem.LevelCrossing.cs).</summary>
+        internal static bool TlmBuildsLanes()
+        {
+            var lanes = World.DefaultGameObjectInjectionWorld?.GetExistingSystemManaged<CustomLaneSystem>();
+            return lanes != null && lanes.Enabled;
+        }
+
         private TimedLightsVM BuildTimedLights(Entity node)
         {
             var em = EntityManager;
@@ -114,6 +137,8 @@ namespace TrafficLanesMarkings.Systems.UI
             };
             TrafficLightProgramUtils.CollectApproaches(em, node, _approachScratch);
             vm.approaches = _approachScratch.Count;
+            vm.trains = TrafficLightProgramUtils.RailCount(_approachScratch) > 0;
+            vm.trainsUnlit = vm.trains && !TlmBuildsLanes();
             vm.canPaste = TrafficLightProgramUtils.CanPaste(em, node, tool.Clipboard);
             if (!TrafficLightProgramUtils.HasProgram(em, node)) return vm;
 
@@ -138,18 +163,30 @@ namespace TrafficLanesMarkings.Systems.UI
             vm.flow = timeline.flow;
 
             var steps = em.GetBuffer<TrafficLightStep>(node, isReadOnly: true);
-            var lights = em.GetBuffer<TrafficLightStepLight>(node, isReadOnly: true);
+            if (vm.currentStep >= 0 && vm.currentStep < steps.Length && timeline.phase == TrafficLightPhase.Green)
+            {
+                var current = steps[vm.currentStep];
+                vm.ending = current.maxSeconds > current.minSeconds && vm.elapsed >= current.minSeconds && StepChange.IsMet(current, vm.wait, vm.flow);
+            }
+            for (int a = 0; a < _approachScratch.Count; a++) vm.crossings |= (_approachScratch[a].movements & SignalMovements.Pedestrian) != 0;
+            vm.crossingsAuto = TrafficLightProgramUtils.AreCrossingsAuto(em, node, _approachScratch);
+            (vm.busRoads, vm.busOwn) = TrafficLightProgramUtils.CountOwnLights(em, node, _approachScratch, SignalVehicles.Buses);
+            (vm.tramRoads, vm.tramOwn) = TrafficLightProgramUtils.CountOwnLights(em, node, _approachScratch, SignalVehicles.Trams);
+            for (int a = 0; a < _approachScratch.Count; a++) vm.tramsShareLane |= _approachScratch[a].tramsShareLane;
+            vm.turnRoads = math.countbits(TrafficLightProgramUtils.CollectTurnLights(em, node, _approachScratch, _turnLightScratch));
+            vm.addedLights = _signalHeads.AddedAt(node);
+            vm.turnsShare = _signalHeads.IsIncompleteAt(node);
+            var shown = TrafficLightProgramUtils.ShownLights(em, node, _approachScratch, tool.LeftHandTraffic);
             vm.steps = new TimedStepVM[steps.Length];
             for (int i = 0; i < steps.Length; i++)
             {
                 int green = 0;
+                var lights = shown[i];
                 for (int l = 0; l < lights.Length; l++)
                 {
-                    if (lights[l].step != i) continue;
-                    for (int bit = 1; bit <= (int)SignalMovements.Pedestrian; bit <<= 1)
-                    {
-                        if (((int)lights[l].green & bit) != 0) green++;
-                    }
+                    green += math.countbits((int)(lights[l].green.cars & SignalMovements.All));
+                    if (lights[l].Owns(SignalVehicles.Buses)) green += math.countbits((int)lights[l].green.buses);
+                    if (lights[l].Owns(SignalVehicles.Trams)) green += math.countbits((int)lights[l].green.trams);
                 }
                 vm.steps[i] = new TimedStepVM
                 {
@@ -157,6 +194,8 @@ namespace TrafficLanesMarkings.Systems.UI
                     min = steps[i].minSeconds,
                     max = steps[i].maxSeconds,
                     green = green,
+                    change = (int)steps[i].change,
+                    sensitivity = steps[i].sensitivity,
                 };
             }
             return vm;

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Info view "Transit access" in the game's info view list: a walk from a house to a bus stop.
+       In colour, like the game's own info view icons. -->
+  <path d="M36 21 V44" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <rect x="26" y="3" width="20" height="19" rx="4" fill="#2f74c0" stroke="#ffffff" stroke-width="2"/>
+  <rect x="30.5" y="7" width="11" height="9" rx="1.5" fill="#ffffff"/>
+  <circle cx="33" cy="17.5" r="1.6" fill="#ffffff"/>
+  <circle cx="39" cy="17.5" r="1.6" fill="#ffffff"/>
+  <path d="M3 30 L11 22 L19 30 V44 H3 Z" fill="#339e3d" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M23 43 H33" stroke="#e6c229" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 4.5"/>
+</svg>

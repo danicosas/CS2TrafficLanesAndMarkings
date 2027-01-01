@@ -30,6 +30,8 @@ namespace TrafficLanesMarkings.Geometry
         // Normalized horizontal direction of the cross-section through the dot, from the
         // edge's left kerb to its right kerb; MarkingPointOffset moves the dot along it.
         public float2 lateral;
+        // Metres up per metre along lateral; 0 where the road does not lean to a side.
+        public float rise;
     }
 
     /// <summary>
@@ -205,6 +207,22 @@ namespace TrafficLanesMarkings.Geometry
         // Russian road-marking rules require.
         private const float kCornerInwardPullFraction = 0.35f;
 
+        /// <summary>The half of a road's geometry that ends at <paramref name="node"/>. It begins
+        /// there (.a) at the road's start and ends there (.d) at the road's end. False for a road
+        /// that only passes the node or has no geometry.</summary>
+        public static bool TryGetRoadEnd(EntityManager em, Entity node, Entity edgeEntity, out Segment half, out bool atStart)
+        {
+            half = default;
+            atStart = false;
+            if (!em.HasComponent<Edge>(edgeEntity) || !em.HasComponent<EdgeGeometry>(edgeEntity)) return false;
+            var edge = em.GetComponentData<Edge>(edgeEntity);
+            atStart = edge.m_Start == node;
+            if (!atStart && edge.m_End != node) return false;
+            var geometry = em.GetComponentData<EdgeGeometry>(edgeEntity);
+            half = atStart ? geometry.m_Start : geometry.m_End;
+            return true;
+        }
+
         /// <summary>
         /// The unique corners around a node, one per place where the kerb of one edge meets the
         /// kerb of the next.
@@ -233,29 +251,9 @@ namespace TrafficLanesMarkings.Geometry
             for (int i = 0; i < connected.Length; i++)
             {
                 var edgeEntity = connected[i].m_Edge;
-                if (!em.HasComponent<Edge>(edgeEntity)) continue;
-                if (!em.HasComponent<EdgeGeometry>(edgeEntity)) continue;
-
-                var edge = em.GetComponentData<Edge>(edgeEntity);
-                bool nodeIsStart = edge.m_Start == node;
-                bool nodeIsEnd = edge.m_End == node;
-                if (!nodeIsStart && !nodeIsEnd) continue;
-
-                var geom = em.GetComponentData<EdgeGeometry>(edgeEntity);
-                // m_Start begins at the start node (.a); m_End ends at the end node (.d).
-                float3 leftPt, rightPt;
-                if (nodeIsStart)
-                {
-                    leftPt = geom.m_Start.m_Left.a;
-                    rightPt = geom.m_Start.m_Right.a;
-                }
-                else
-                {
-                    leftPt = geom.m_End.m_Left.d;
-                    rightPt = geom.m_End.m_Right.d;
-                }
-                kerbList.Add((edgeEntity, leftPt));
-                kerbList.Add((edgeEntity, rightPt));
+                if (!TryGetRoadEnd(em, node, edgeEntity, out var half, out bool atStart)) continue;
+                kerbList.Add((edgeEntity, atStart ? half.m_Left.a : half.m_Left.d));
+                kerbList.Add((edgeEntity, atStart ? half.m_Right.a : half.m_Right.d));
             }
 
             // Greedy pairwise merge (a 4-way junction has ~8 kerb points): each point merges with
@@ -354,12 +352,17 @@ namespace TrafficLanesMarkings.Geometry
                 {
                     var ep = endpoints[i];
                     if (ep.edge != off.edge || ep.gapIndex != off.gapIndex) continue;
-                    ep.position += new float3(ep.lateral.x, 0f, ep.lateral.y) * d;
+                    ep.position = AtOffset(ep, d);
                     endpoints[i] = ep;
                     break;
                 }
             }
         }
+
+        /// <summary>The place <paramref name="offsetM"/> metres along the row from where
+        /// <paramref name="dot"/> is.</summary>
+        public static float3 AtOffset(in MarkingEndpoint dot, float offsetM)
+            => dot.position + new float3(dot.lateral.x, dot.rise, dot.lateral.y) * offsetM;
 
         /// <summary>Whether the lane layout of a junction's road has a dot of this number.
         /// <paramref name="endpoints"/> are the junction's dots (<see cref="Extract(EntityManager, Entity)"/>).
@@ -533,6 +536,7 @@ namespace TrafficLanesMarkings.Geometry
                         position = pos,
                         tangent = math.normalizesafe(tan3.xz),
                         lateral = math.normalizesafe((setRight - setLeft).xz),
+                        rise = RiseOf(setLeft, setRight),
                     });
                 }
             }
@@ -688,6 +692,7 @@ namespace TrafficLanesMarkings.Geometry
                     position = math.lerp(left, right, fractions[i].f),
                     tangent = tangent,
                     lateral = lateral,
+                    rise = RiseOf(left, right),
                 });
             }
         }
@@ -698,8 +703,14 @@ namespace TrafficLanesMarkings.Geometry
         {
             float t = math.saturate((lateralX + halfWidth) / math.max(0.001f, halfWidth * 2f));
             float3 pos = math.lerp(leftAtNode, rightAtNode, t);
-            return new MarkingEndpoint { edge = edge, gapIndex = gapIndex, position = pos, tangent = tangent, lateral = math.normalizesafe((rightAtNode - leftAtNode).xz) };
+            return new MarkingEndpoint
+            {
+                edge = edge, gapIndex = gapIndex, position = pos, tangent = tangent,
+                lateral = math.normalizesafe((rightAtNode - leftAtNode).xz), rise = RiseOf(leftAtNode, rightAtNode),
+            };
         }
+
+        private static float RiseOf(float3 left, float3 right) => (right.y - left.y) / math.max(0.01f, math.distance(left.xz, right.xz));
 
         /// <summary>Finds the parameter t where the centreline of the cap-side geometry segment
         /// is <paramref name="distance"/> metres of arc length from the node. Measures XZ

@@ -54,6 +54,9 @@ using UnityEngine.Scripting;
 //     types of a lane that has a restriction and leaves every other edge untouched. The calls
 //     are marked "TLM:"; the jobs are partial and carry m_TlmOwners, m_TlmRestrictions and
 //     m_TlmCity (the city's settings: nothing is added while the feature is switched off).
+//   - Behaviour: the edge of a junction lane kept for emergency vehicles on a call
+//     (m_TlmEmergencyLanes, Components/EmergencyLane) is closed to everyone else, in the same
+//     calls (CustomLanesModifiedSystem.Emergency.cs).
 //   - Namespace Game.Pathfind renamed, class renamed, [CompilerGenerated] dropped.
 //   - No Unity.Entities.Internal (mods cannot use the InternalCompilerInterface helpers): OnUpdate
 //     calls __TypeHandle.__AssignHandles and reads the fields directly, which is equivalent.
@@ -112,13 +115,17 @@ $out = Edit-Count $out '(?m)^(\t+)public NativeArray<(CreateActionData|UpdateAct
     '$1[ReadOnly]' + "`n" +
     '$1public BufferLookup<TrafficLanesMarkings.Components.VehicleRestriction> m_TlmRestrictions;' + "`n`n" +
     '$1// TLM: the city''s feature switches and policies, by value.' + "`n" +
-    '$1public TrafficLanesMarkings.Components.CitySettings m_TlmCity;' + "`n") 2 'job fields'
+    '$1public TrafficLanesMarkings.Components.CitySettings m_TlmCity;' + "`n`n" +
+    '$1// TLM: the junction lanes for emergency vehicles on a call.' + "`n" +
+    '$1[ReadOnly]' + "`n" +
+    '$1public ComponentLookup<TrafficLanesMarkings.Components.EmergencyLane> m_TlmEmergencyLanes;' + "`n") 2 'job fields'
 $out = Edit-Count $out '(?m)^(\t+)m_Actions = (action\d*)\.m_(Create|Update)Data\n' (
     '$1m_Actions = $2.m_$3Data,' + "`n" +
     '$1// TLM:' + "`n" +
     '$1m_TlmOwners = TlmOwnerLookup(),' + "`n" +
     '$1m_TlmRestrictions = TlmRestrictionLookup(),' + "`n" +
-    '$1m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current' + "`n") 2 'job field values'
+    '$1m_TlmCity = TrafficLanesMarkings.Systems.City.CitySettingsSystem.Current,' + "`n" +
+    '$1m_TlmEmergencyLanes = TlmEmergencyLaneLookup()' + "`n") 2 'job field values'
 
 [IO.File]::WriteAllText($dst, $out, (New-Object Text.UTF8Encoding $false))
 "wrote $dst"

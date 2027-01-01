@@ -22,7 +22,7 @@ import {
   cmdDeleteArea,
   cmdResetNode,
   cmdSetAutoMode,
-  cmdToggleApproachCrosswalk,
+  cmdSetApproachCrosswalk,
   cmdSetHoveredApproach,
   cmdSetSourceDotOffset,
   cmdSetAreaFillKind,
@@ -62,6 +62,7 @@ import {
   ToolStateVM,
 } from "../hooks/useToolState";
 import { cmdToggleTool, MARKINGS_TOOL_KEY } from "../hooks/useToolbar";
+import { useMarkingSymbols, cmdToggleSymbolMode } from "../hooks/useMarkingSymbols";
 import {
   usePinnedStyles,
   cmdTogglePinLineStyle,
@@ -69,65 +70,73 @@ import {
 } from "../hooks/usePinnedStyles";
 import { registerSegmentAnchor, setAnchorExpanded, segKey, areaKey } from "../hooks/positionRegistry";
 import { useConfirm, useKeyedConfirm, Confirm } from "../hooks/useConfirm";
-import { ChevronRight, Cross, Eye, EyeOff, Trash, Cycle } from "../components/icons";
-import { LineStylePreview, AreaStylePreview, FillPreview, isG87LineStyle } from "../components/stylePreviews";
+import { ChevronRight, Eye, EyeOff, Trash, Cycle } from "../components/icons";
+import { LineStylePreview, AreaStylePreview, FillPreview } from "../components/stylePreviews";
+import { IslandFields, IslandPreview, ISLAND_OPTION, islandLabel, makeIslandOptions } from "./island-fields";
+import { cmdSetAreaIslandSurface, cmdSetCurrentIsland } from "../hooks/useIslands";
+import { CrosswalkPreview, crosswalkKey, CROSSWALK_GAME, CROSSWALK_NONE } from "../components/crosswalkStyles";
 import { Dropdown, DropdownOption } from "../components/Dropdown";
+import { NumberField } from "../components/NumberField";
 import { TooltipProvider, Tooltip } from "../components/Tooltip";
 import { useT } from "../i18n";
 import type { StringKey } from "../i18n";
+import { useKeyNames } from "../i18n/keyNames";
 import { tokens as T } from "../styles/tokens";
+import { SymbolList, SymbolPalette } from "./marking-symbols";
+import { LineLookEditor } from "./line-look";
+import { LineSettings } from "./line-objects";
+import { isObjectStyle } from "../hooks/useLineObjects";
+import { lookTextColour, cmdSetCurrentLook, cmdSetLineLook, cmdSetRoadLineLook } from "../hooks/useLineLooks";
 import {
-  Panel,
-  PanelStickyChrome,
-  PanelTitle,
-  PanelHeaderRow,
-  CloseBtn,
-  StatusRow,
-  StatusDot,
-  ToggleRow,
-  IconToggleBtn,
+  Btn,
+  Callout,
+  Chevron,
+  ConfirmLine,
+  FieldLabel,
+  FieldRow,
   FoldoutHeader,
+  IconBtn,
+  ModeBtn,
+  ModeRow,
+  Name,
+  NameRow,
+  NoteLine,
+  NumberInput,
+  NumberRow,
+  SectionTitle,
+  SmallLabel,
+  Swatch,
+  TextField,
+  WideLabel,
+} from "../components/controls";
+import { DockedWindow, FitBody, WindowBody } from "../components/Window";
+import {
+  ConfirmRow,
+  DrawingControls,
+  HintKey,
+  HintRow,
+  HintsBox,
+  LineBody,
+  LineHeader,
+  LineRowOuter,
+  LineSegCount,
+  LineTitle,
   NodeIdText,
   PanelHint,
   PanelList,
-  ModeRow,
-  ModeBtn,
-  DraftBox,
-  DraftHint,
-  FieldRow,
-  FieldLabel,
-  SectionTitle,
-  HintsBox,
-  HintRow,
-  HintKey,
-  LineRowOuter,
-  LineHeader,
-  LineChevron,
-  LineTitle,
-  SwatchWrap,
-  G87Mark,
-  LineSegCount,
-  LineBody,
-  StyleRow,
-  CurvRow,
-  CurvLabel,
-  CurvInput,
-  CurvUnit,
-  CurvResetBtn,
-  CurvStepBtn,
-  PopoverRoot,
   PopoverBtn,
-  PopoverMarker,
   PopoverDropdownWrap,
-  SegmentRow,
+  PopoverMarker,
+  PopoverRoot,
+  SegmentIndicator,
   SegmentInfo,
   SegmentLen,
-  SegmentIndicator,
-  Btn,
-  ConfirmRow,
-  PresetRow,
-  PresetNameInput,
-  PresetName,
+  SegmentRow,
+  StatusDot,
+  StatusRow,
+  StyleRow,
+  TemplateSwatch,
+  ToggleRow,
 } from "./panel.styles";
 
 // An exception inside the panel must not reach the game's React root, where it would take
@@ -150,20 +159,22 @@ class PanelErrorBoundary extends Component<{ children: ReactNode }, { error: Err
 const PanelErrorFallback = ({ error, onRetry }: { error: Error; onRetry: () => void }) => {
   const t = useT();
   return (
-    <Panel style={{ borderColor: T.colorDanger }}>
-      <PanelTitle>{t("panel.error.title")}</PanelTitle>
-      <PanelHint>{error.message}</PanelHint>
-      <Btn onClick={onRetry}>{t("panel.error.retry")}</Btn>
-    </Panel>
+    <DockedWindow title={t("panel.appTitle")}>
+      <FitBody>
+        <ConfirmLine>{t("panel.error.title")}</ConfirmLine>
+        <PanelHint>{error.message}</PanelHint>
+        <Btn onClick={onRetry}>{t("panel.error.retry")}</Btn>
+      </FitBody>
+    </DockedWindow>
   );
 };
 
 // MarkingStyle values from C#, in dropdown order.
-const STYLE_VALUES = [0, 1, 5, 8, 4, 14, 10, 11, 13, 12, 2, 3, 6, 7, 15, 16, 9, 17, 18] as const;
+const STYLE_VALUES = [0, 1, 5, 8, 4, 19, 20, 21, 14, 10, 11, 13, 12, 2, 3, 6, 7, 15, 16, 22, 17, 18, 9, 23, 24, 25, 26, 27] as const;
 type StyleValue = typeof STYLE_VALUES[number];
 
-// STYLE_VALUES groups related looks for the dropdown (vanilla white, vanilla yellow, G87,
-// curb). The enum values themselves only ever get appended, so their numeric order means
+// STYLE_VALUES groups related looks for the dropdown (white, vanilla yellow, TLM's own, zigzag,
+// stop and give way lines, raised ones, objects). The enum values themselves only ever get appended, so their numeric order means
 // nothing for display.
 const STYLE_KEYS: Record<number, StringKey> = {
   0: "style.solid",
@@ -185,6 +196,15 @@ const STYLE_KEYS: Record<number, StringKey> = {
   16: "style.g87BlueDashed",
   17: "style.stopLine",
   18: "style.sharkTeeth",
+  19: "style.solidDashed",
+  20: "style.doubleDashed",
+  21: "style.unevenDashed",
+  22: "style.zigZag",
+  23: "style.pavement",
+  24: "style.props",
+  25: "style.trees",
+  26: "style.decals",
+  27: "style.network",
 };
 
 const styleLabel = (t: ReturnType<typeof useT>, style: number): string =>
@@ -202,21 +222,22 @@ const areaStyleLabel = (t: ReturnType<typeof useT>, styleId: number): string => 
   return AREA_STYLE_ID_SET.has(styleId) ? t(key) : t("style.unknown");
 };
 
-const FILL_KINDS = [FILL_KIND.Surface, FILL_KIND.Stripes, FILL_KIND.Grid, FILL_KIND.Chevron] as const;
+const FILL_KINDS = [FILL_KIND.Surface, FILL_KIND.Stripes, FILL_KIND.Grid, FILL_KIND.Chevron, FILL_KIND.Island] as const;
 // The fill settings an area and a fill template share.
-type FillSettings = Pick<AreaVM, "styleId" | "fillKind" | "fillLineStyle">;
+type FillSettings = Pick<AreaVM, "styleId" | "fillKind" | "fillLineStyle" | "islandSurface">;
 
-const isLineFill = (area: FillSettings) => area.fillKind !== FILL_KIND.Surface && FILL_KINDS.includes(area.fillKind as 0 | 1 | 2 | 3);
+const isLineFill = (area: FillSettings) => area.fillKind >= FILL_KIND.Stripes && area.fillKind <= FILL_KIND.Chevron;
+const isIsland = (area: FillSettings) => area.fillKind === FILL_KIND.Island;
 
 const areaLabel = (t: ReturnType<typeof useT>, area: FillSettings): string =>
   isLineFill(area)
     ? `${t(`fill.kind.${area.fillKind}` as StringKey)} · ${styleLabel(t, area.fillLineStyle)}`
-    : areaStyleLabel(t, area.styleId);
+    : isIsland(area) ? islandLabel(t, area.islandSurface) : areaStyleLabel(t, area.styleId);
 
 const AreaSwatch = ({ area, size }: { area: FillSettings; size: number }) =>
   isLineFill(area)
     ? <FillPreview kind={area.fillKind} lineStyle={area.fillLineStyle} size={size} />
-    : <AreaStylePreview styleId={area.styleId} size={size} />;
+    : isIsland(area) ? <IslandPreview surface={area.islandSurface} size={size} /> : <AreaStylePreview styleId={area.styleId} size={size} />;
 
 // Option lists for every style picker (panel rows and popovers). Pinned favourites
 // (usePinnedStyles) come first, both groups in catalogue order.
@@ -232,6 +253,11 @@ const makeLineStyleOptions = (t: ReturnType<typeof useT>, pinned: number[]): Dro
       pinned: pinned.includes(s),
     })),
   );
+
+// Without the styles that put objects along a line: for what is only painted, the line style of a
+// fill and the game's own lines.
+const onlyPaint = (options: DropdownOption<StyleValue>[]): DropdownOption<StyleValue>[] =>
+  options.filter((option) => !isObjectStyle(option.value));
 
 const makeAreaStyleOptions = (t: ReturnType<typeof useT>, pinned: number[]): DropdownOption<number>[] =>
   sortPinnedFirst(
@@ -253,7 +279,7 @@ const makeLineTemplateOptions = (templates: LineTemplateVM[]): DropdownOption<st
   templates.map((template) => ({
     value: template.name,
     label: template.name,
-    preview: <LineStylePreview style={template.style} width={28} height={8} />,
+    preview: <LineStylePreview style={template.style} width={28} height={8} colour={lookTextColour(template.look)} />,
   }));
 
 const makeFillTemplateOptions = (templates: FillTemplateVM[]): DropdownOption<string>[] =>
@@ -268,7 +294,7 @@ const pinLineStyle = (v: LineOption) => {
   if (typeof v === "number") cmdTogglePinLineStyle(v);
 };
 const pinAreaStyle = (v: FillOption) => {
-  if (typeof v === "number") cmdTogglePinAreaStyle(v);
+  if (typeof v === "number" && v < ISLAND_OPTION) cmdTogglePinAreaStyle(v);
 };
 
 // Mounted into GameTopRight by moduleRegistry.
@@ -324,12 +350,6 @@ const usePopoverHover = (anchorKey: string, hover: () => void, unhover: () => vo
   };
 };
 
-const ARMED_DELETE_STYLE = {
-  background: T.colorDangerSoft,
-  borderColor: T.colorDanger,
-  color: T.colorDanger,
-};
-
 // Two-press delete in a popover: one button, red while armed like the panel's confirm row.
 const PopoverDeleteButton = ({
   confirm,
@@ -344,8 +364,7 @@ const PopoverDeleteButton = ({
   return (
     <Tooltip content={confirm.armed ? t("line.delete.confirm.btn") : label}>
       <PopoverBtn
-        $active={confirm.armed}
-        style={confirm.armed ? ARMED_DELETE_STYLE : undefined}
+        $armed={confirm.armed}
         onClick={() => confirm.press(onDelete)}
       >
         <Trash size={14} color={confirm.armed ? T.colorDanger : undefined} />
@@ -452,13 +471,22 @@ const AreaPopover = ({ area }: { area: AreaVM }) => {
             </PopoverBtn>
           </Tooltip>
           <PopoverDropdownWrap>
-            <Dropdown
-              value={area.styleId}
-              options={makeAreaStyleOptions(t, pinned.areaStyles)}
-              onChange={(s) => cmdSetAreaStyle(area.areaIndex, s)}
-              onTogglePin={cmdTogglePinAreaStyle}
-              onOpenChange={popover.onStyleOpenChange}
-            />
+            {isIsland(area) ? (
+              <Dropdown
+                value={area.islandSurface}
+                options={makeIslandOptions(t)}
+                onChange={(surface) => cmdSetAreaIslandSurface(area.areaIndex, surface)}
+                onOpenChange={popover.onStyleOpenChange}
+              />
+            ) : (
+              <Dropdown
+                value={area.styleId}
+                options={makeAreaStyleOptions(t, pinned.areaStyles)}
+                onChange={(s) => cmdSetAreaStyle(area.areaIndex, s)}
+                onTogglePin={cmdTogglePinAreaStyle}
+                onOpenChange={popover.onStyleOpenChange}
+              />
+            )}
           </PopoverDropdownWrap>
           <PopoverDeleteButton
             confirm={popover.deleteConfirm}
@@ -477,22 +505,25 @@ const AreaPopover = ({ area }: { area: AreaVM }) => {
 const HotkeysFoldout = ({ defaultOpen = false }: { defaultOpen?: boolean }) => {
   const t = useT();
   const [open, setOpen] = useState(defaultOpen);
+  const keys = useKeyNames();
+  const key = (action: string) => keys[action] || t("key.none");
   return (
     <HintsBox>
       <FoldoutHeader onClick={() => setOpen(!open)}>
-        <LineChevron $open={open}>
+        <Chevron $open={open}>
           <ChevronRight size={10} />
-        </LineChevron>
+        </Chevron>
         <span>{t("hotkeys.title")}</span>
       </FoldoutHeader>
       {open && (
         <>
-          <HintRow><HintKey>Ctrl+M</HintKey><span>{t("hotkeys.toggle")}</span></HintRow>
-          <HintRow><HintKey>Y</HintKey><span>{t("hotkeys.cycleLine")}</span></HintRow>
-          <HintRow><HintKey>A</HintKey><span>{t("hotkeys.areaMode")}</span></HintRow>
-          <HintRow><HintKey>U</HintKey><span>{t("hotkeys.cycleArea")}</span></HintRow>
-          <HintRow><HintKey>Ctrl+C</HintKey><span>{t("hotkeys.copy")}</span></HintRow>
-          <HintRow><HintKey>Ctrl+V</HintKey><span>{t("hotkeys.paste")}</span></HintRow>
+          <HintRow><HintKey>{key("ToggleMarkingTool")}</HintKey><span>{t("hotkeys.toggle")}</span></HintRow>
+          <HintRow><HintKey>{key("CycleMarkingStyle")}</HintKey><span>{t("hotkeys.cycleLine")}</span></HintRow>
+          <HintRow><HintKey>{key("EnterAreaMode")}</HintKey><span>{t("hotkeys.areaMode")}</span></HintRow>
+          <HintRow><HintKey>{key("CycleAreaStyle")}</HintKey><span>{t("hotkeys.cycleArea")}</span></HintRow>
+          <HintRow><HintKey>{key("EnterSymbolMode")}</HintKey><span>{t("hotkeys.symbolMode")}</span></HintRow>
+          <HintRow><HintKey>{key("CopyMarkings")}</HintKey><span>{t("hotkeys.copy")}</span></HintRow>
+          <HintRow><HintKey>{key("PasteMarkings")}</HintKey><span>{t("hotkeys.paste")}</span></HintRow>
           <HintRow><HintKey>{t("hotkeys.rmb")}</HintKey><span>{t("hotkeys.rmb.desc")}</span></HintRow>
           <HintRow><HintKey>{t("hotkeys.esc")}</HintKey><span>{t("hotkeys.esc.desc")}</span></HintRow>
         </>
@@ -501,18 +532,17 @@ const HotkeysFoldout = ({ defaultOpen = false }: { defaultOpen?: boolean }) => {
   );
 };
 
-// Title and close button, the same on both panel states.
-const PanelHeader = () => {
+// The panel's window, the same on both panel states.
+const PanelWindow = ({ children }: { children: ReactNode }) => {
   const t = useT();
   return (
-    <PanelHeaderRow>
-      <PanelTitle>{t("panel.appTitle")}</PanelTitle>
-      <Tooltip content={t("panel.close.tooltip")}>
-        <CloseBtn onClick={() => cmdToggleTool(MARKINGS_TOOL_KEY)}>
-          <Cross size={10} />
-        </CloseBtn>
-      </Tooltip>
-    </PanelHeaderRow>
+    <DockedWindow
+      title={t("panel.appTitle")}
+      onClose={() => cmdToggleTool(MARKINGS_TOOL_KEY)}
+      closeTooltip={t("panel.close.tooltip")}
+    >
+      <WindowBody>{children}</WindowBody>
+    </DockedWindow>
   );
 };
 
@@ -520,6 +550,9 @@ const PanelHeader = () => {
 const toolStatus = (t: ReturnType<typeof useT>, state: { toolState: number; areaVertexCount: number }): string => {
   if (state.toolState === TOOL_STATE.AreaSelecting) {
     return t("status.area", { n: state.areaVertexCount });
+  }
+  if (state.toolState === TOOL_STATE.PlacingSymbol) {
+    return t("status.symbol");
   }
   if (state.toolState === TOOL_STATE.SourceSelected) {
     return t("status.line.second");
@@ -529,6 +562,7 @@ const toolStatus = (t: ReturnType<typeof useT>, state: { toolState: number; area
 
 const TLMPanelInner = () => {
   const state = useToolState();
+  const symbols = useMarkingSymbols();
   const t = useT();
   const pinned = usePinnedStyles();
   // Expanded line row, -1 for none.
@@ -644,6 +678,7 @@ const TLMPanelInner = () => {
   if (!state.isActive) return null;
 
   const inAreaMode = state.toolState === TOOL_STATE.AreaSelecting;
+  const inSymbolMode = state.toolState === TOOL_STATE.PlacingSymbol;
   // A road is edited like a junction (same drawing, lines and areas); only the settings at the
   // bottom differ.
   const isRoad = state.selectedEdgeIndex >= 0;
@@ -652,14 +687,13 @@ const TLMPanelInner = () => {
   // visible feedback before the first node click.
   if (state.selectedNodeIndex < 0) {
     return (
-      <Panel>
-        <PanelHeader />
+      <PanelWindow>
         <StatusRow>
           <StatusDot />
           <span>{t("panel.hint.selectNode")}</span>
         </StatusRow>
         <HotkeysFoldout defaultOpen />
-      </Panel>
+      </PanelWindow>
     );
   }
 
@@ -672,15 +706,23 @@ const TLMPanelInner = () => {
   const fillTemplateOptions = makeFillTemplateOptions(state.fillTemplates);
   const lineOptions: DropdownOption<LineOption>[] = [...makeLineTemplateOptions(state.lineTemplates), ...lineStyleOptions];
   const fillOptions: DropdownOption<FillOption>[] = [...fillTemplateOptions, ...areaStyleOptions];
+  // The next area can become a raised island too.
+  const nextFillOptions: DropdownOption<FillOption>[] = [...fillOptions, ...makeIslandOptions(t, ISLAND_OPTION)];
+  const nextFill = state.fillTemplate !== "" ? state.fillTemplate
+    : state.currentIsland >= 0 ? ISLAND_OPTION + state.currentIsland : state.currentAreaStyle;
+  const pickNextFill = (s: FillOption) => {
+    if (typeof s === "string") cmdPickFillTemplate(s);
+    else if (s >= ISLAND_OPTION) cmdSetCurrentIsland(s - ISLAND_OPTION);
+    else cmdSetCurrentAreaStyle(s);
+  };
   // A fill of stripes, grid or chevron shows its line style where a surface shows its fill
   // style, so that list has the fill templates too.
-  const fillLineOptions: DropdownOption<LineOption>[] = [...fillTemplateOptions, ...lineStyleOptions];
+  const fillLineOptions: DropdownOption<LineOption>[] = [...fillTemplateOptions, ...onlyPaint(lineStyleOptions)];
 
   return (
     <>
-      <Panel>
-        <PanelStickyChrome>
-          <PanelHeader />
+      <PanelWindow>
+        <DrawingControls>
           <StatusRow>
             <StatusDot />
             <span>{toolStatus(t, state)}</span>
@@ -690,8 +732,11 @@ const TLMPanelInner = () => {
           <ModeRow>
             <Tooltip content={t("mode.lines.tooltip")}>
               <ModeBtn
-                $active={!inAreaMode}
-                onClick={() => { if (inAreaMode) cmdToggleAreaMode(); }}
+                $active={!inAreaMode && !inSymbolMode}
+                onClick={() => {
+                  if (inAreaMode) cmdToggleAreaMode();
+                  if (inSymbolMode) cmdToggleSymbolMode();
+                }}
               >
                 {t("mode.lines")}
               </ModeBtn>
@@ -704,29 +749,39 @@ const TLMPanelInner = () => {
                 {t("mode.area")}
               </ModeBtn>
             </Tooltip>
+            <Tooltip content={t("mode.symbols.tooltip")}>
+              <ModeBtn
+                $active={inSymbolMode}
+                onClick={() => { if (!inSymbolMode) cmdToggleSymbolMode(); }}
+              >
+                {t("mode.symbols")}
+              </ModeBtn>
+            </Tooltip>
           </ModeRow>
 
-          {inAreaMode ? (
+          {inSymbolMode ? (
+            <SymbolPalette state={symbols} />
+          ) : inAreaMode ? (
             <>
               <FieldRow>
                 <Tooltip content={t("next.areaStyle.tooltip")}>
                   <FieldLabel>{t("next.areaStyle")}</FieldLabel>
                 </Tooltip>
                 <Dropdown
-                  value={state.fillTemplate !== "" ? state.fillTemplate : state.currentAreaStyle}
-                  options={fillOptions}
-                  onChange={(s) => (typeof s === "string" ? cmdPickFillTemplate(s) : cmdSetCurrentAreaStyle(s))}
+                  value={nextFill}
+                  options={nextFillOptions}
+                  onChange={pickNextFill}
                   onTogglePin={pinAreaStyle}
                 />
               </FieldRow>
-              <DraftBox>
-                <DraftHint>{t("area.draft.hint.add")}</DraftHint>
-                <DraftHint>{t("area.draft.hint.undo")}</DraftHint>
-                <DraftHint>{t("area.draft.hint.close")}</DraftHint>
+              <Callout>
+                <NoteLine>{t("area.draft.hint.add")}</NoteLine>
+                <NoteLine>{t("area.draft.hint.undo")}</NoteLine>
+                <NoteLine>{t("area.draft.hint.close")}</NoteLine>
                 <Btn $full onClick={() => cmdToggleAreaMode()}>
                   <span>{t("area.draft.cancel")}</span>
                 </Btn>
-              </DraftBox>
+              </Callout>
             </>
           ) : (
             <>
@@ -741,6 +796,7 @@ const TLMPanelInner = () => {
                   onTogglePin={pinLineStyle}
                 />
               </FieldRow>
+              <LineSettings styles={[state.currentStyle]} look={state.currentLook} onChange={cmdSetCurrentLook} />
               {state.hasSourceDot && (
                 <NumberField
                   label={t("dot.offset")}
@@ -759,14 +815,14 @@ const TLMPanelInner = () => {
               )}
             </>
           )}
-        </PanelStickyChrome>
+        </DrawingControls>
 
         {state.lines.length > 0 && (
           <>
             <FoldoutHeader onClick={() => setLinesFolded(!linesFolded)}>
-              <LineChevron $open={!linesFolded}>
+              <Chevron $open={!linesFolded}>
                 <ChevronRight size={10} />
-              </LineChevron>
+              </Chevron>
               <span>{`${t("section.lines")} · ${state.lines.length}`}</span>
             </FoldoutHeader>
             <PanelList>
@@ -801,9 +857,9 @@ const TLMPanelInner = () => {
         {state.areas.length > 0 && (
           <>
             <FoldoutHeader onClick={() => setAreasFolded(!areasFolded)}>
-              <LineChevron $open={!areasFolded}>
+              <Chevron $open={!areasFolded}>
                 <ChevronRight size={10} />
-              </LineChevron>
+              </Chevron>
               <span>{`${t("section.areas")} · ${state.areas.length}`}</span>
             </FoldoutHeader>
             <PanelList>
@@ -834,6 +890,8 @@ const TLMPanelInner = () => {
           </>
         )}
 
+        <SymbolList state={symbols} owner={state.selectedNodeIndex} />
+
         {/* Node settings sit at the bottom: the vanilla toggle is a setting, not an action,
             and the full reset is rare and destructive. */}
         {isRoad ? (
@@ -842,7 +900,7 @@ const TLMPanelInner = () => {
             <ClipboardSection state={state} isRoad />
             <PresetSection state={state} isRoad />
             <TemplateSection state={state} />
-            {(state.lines.length > 0 || state.areas.length > 0 || state.vanillaHidden || state.roadHasSettings) && (
+            {state.canResetMarkings && (
               <ResetNodeButton label="road.reset" tooltip="road.reset.tooltip" />
             )}
             <NodeIdText>{t("panel.roadTitle", { n: state.selectedEdgeIndex })}</NodeIdText>
@@ -853,15 +911,15 @@ const TLMPanelInner = () => {
             <ToggleRow>
               <FieldLabel>{t("node.vanilla.label")}</FieldLabel>
               <Tooltip content={t("vanilla.tooltip")}>
-                <IconToggleBtn
+                <IconBtn
                   $active={state.vanillaHidden}
                   onClick={cmdToggleVanillaMarkings}
                 >
                   {state.vanillaHidden ? <EyeOff size={14} /> : <Eye size={14} />}
-                </IconToggleBtn>
+                </IconBtn>
               </Tooltip>
             </ToggleRow>
-            <ApproachList approaches={state.approaches} />
+            <ApproachList approaches={state.approaches} styles={state.crosswalkStyles} />
 
             <SectionTitle>{t("section.rules")}</SectionTitle>
             <Tooltip content={t("auto.mode.tooltip")}>
@@ -886,7 +944,7 @@ const TLMPanelInner = () => {
             <PresetSection state={state} />
             <TemplateSection state={state} />
 
-            {(state.lines.length > 0 || state.areas.length > 0 || state.vanillaHidden) && (
+            {state.canResetMarkings && (
               <ResetNodeButton />
             )}
             <NodeIdText>{t("panel.title", { n: state.selectedNodeIndex })}</NodeIdText>
@@ -894,7 +952,7 @@ const TLMPanelInner = () => {
         )}
 
         <HotkeysFoldout />
-      </Panel>
+      </PanelWindow>
       {!inAreaMode && popoverLine?.segments.map((seg) => (
         <SegmentPopover
           key={`pop-${seg.lineIndex}-${seg.segmentIndex}`}
@@ -939,16 +997,15 @@ const LineRow = ({
       onMouseLeave={() => cmdSetHoveredLine(-1)}
     >
       <LineHeader onClick={onToggleExpand}>
-        <LineChevron $open={isExpanded}>
+        <Chevron $open={isExpanded}>
           <ChevronRight size={10} />
-        </LineChevron>
+        </Chevron>
         {/* 1-based for humans; commands keep the raw index. */}
         <LineTitle>{t("line.title", { n: line.lineIndex + 1 })}</LineTitle>
         <Tooltip content={styleLabel(t, line.style)}>
-          <SwatchWrap>
-            <LineStylePreview style={line.style} width={28} height={8} />
-            {isG87LineStyle(line.style) && <G87Mark>G87</G87Mark>}
-          </SwatchWrap>
+          <Swatch>
+            <LineStylePreview style={line.style} width={28} height={8} colour={lookTextColour(line.look)} />
+          </Swatch>
         </Tooltip>
         <LineSegCount>
           {t("line.segCount", { visible: visibleCount, total: line.segments.length })}
@@ -956,6 +1013,11 @@ const LineRow = ({
       </LineHeader>
       <LineBody $open={isExpanded}>
         <StyleSelector line={line} options={styleOptions} />
+        <LineSettings
+          styles={[line.style, ...line.segments.map((seg) => seg.style)]}
+          look={line.look}
+          onChange={(look) => cmdSetLineLook(line.lineIndex, look)}
+        />
         <CurvatureInput line={line} />
         <TemplateSaveRow fill={false} index={line.lineIndex} armed={templateSaveArmed} savedTick={templateSavedTick} />
         {line.segments.map((seg) => (
@@ -1004,15 +1066,15 @@ const AreaRow = ({
       onMouseLeave={() => cmdClearHoveredArea(area.areaIndex)}
     >
       <LineHeader onClick={onToggleExpand}>
-        <LineChevron $open={isExpanded}>
+        <Chevron $open={isExpanded}>
           <ChevronRight size={10} />
-        </LineChevron>
+        </Chevron>
         {/* 1-based for humans; commands keep the raw index. */}
         <LineTitle>{t("area.title", { n: area.areaIndex + 1 })}</LineTitle>
         <Tooltip content={areaLabel(t, area)}>
-          <SwatchWrap>
+          <Swatch>
             <AreaSwatch area={area} size={12} />
-          </SwatchWrap>
+          </Swatch>
         </Tooltip>
         <LineSegCount>
           {area.pieceCount > 1
@@ -1026,7 +1088,7 @@ const AreaRow = ({
             {FILL_KINDS.map((k) => (
               <ModeBtn
                 key={k}
-                $active={area.fillKind === k || (k === FILL_KIND.Surface && !isLineFill(area))}
+                $active={area.fillKind === k || (k === FILL_KIND.Surface && !isLineFill(area) && !isIsland(area))}
                 onClick={() => cmdSetAreaFillKind(area.areaIndex, k)}
               >
                 {t(`fill.kind.${k}` as StringKey)}
@@ -1072,6 +1134,11 @@ const AreaRow = ({
               />
             </FieldRow>
           </>
+        ) : isIsland(area) ? (
+          <IslandFields
+            area={area}
+            templateOptions={areaStyleOptions.filter((o): o is DropdownOption<string> => typeof o.value === "string")}
+          />
         ) : (
           <FieldRow>
             <FieldLabel>{t("area.style")}</FieldLabel>
@@ -1108,8 +1175,8 @@ const AreaRow = ({
   );
 };
 
-// Removes every line and area on the node and the vanilla-hide override (on a road, every
-// setting of its lines). Destructive, so it needs the same two-step confirm as deletes.
+// Removes everything set with the marking tool on the node or road; shown while there is
+// something to remove (state.canResetMarkings). Destructive, so it needs the same two-step confirm as deletes.
 const ResetNodeButton = ({ label = "node.reset", tooltip = "node.reset.tooltip" }: { label?: StringKey; tooltip?: StringKey }) => {
   const t = useT();
   const resetConfirm = useConfirm();
@@ -1262,12 +1329,9 @@ const PRESET_NAME_MAX = 48;
 // The preset's button fills its tooltip wrapper, which fills the row.
 const PRESET_BTN_STYLE = { flex: 1, minWidth: 0 };
 
-// The swatch before a template's name on its button.
-const TEMPLATE_SWATCH_STYLE = { flexShrink: 0, marginRight: T.space1 };
-
 // The name field a preset's button turns into while it is renamed. `onDone` gets the name
-// to keep, or null to leave the old one.
-const PresetRenameInput = ({ name, onDone }: { name: string; onDone: (next: string | null) => void }) => {
+// to keep, or null to leave the old one. Also for the pinned routes of the Adjust Roads window.
+export const PresetRenameInput = ({ name, onDone }: { name: string; onDone: (next: string | null) => void }) => {
   const [draft, setDraft] = useState(name);
   // Enter ends the rename and removes the field, which may blur it: only the first counts.
   const done = useRef(false);
@@ -1277,7 +1341,7 @@ const PresetRenameInput = ({ name, onDone }: { name: string; onDone: (next: stri
     onDone(next);
   };
   return (
-    <PresetNameInput
+    <TextField
       type="text"
       autoFocus
       value={draft}
@@ -1311,8 +1375,8 @@ const PresetSection = ({ state, isRoad = false }: { state: ToolStateVM; isRoad?:
   return (
     <>
       <SectionTitle>{t("section.presets")}</SectionTitle>
-      <PresetRow>
-        <PresetNameInput
+      <NameRow>
+        <TextField
           type="text"
           value={name}
           placeholder={t("preset.name.placeholder")}
@@ -1326,11 +1390,11 @@ const PresetSection = ({ state, isRoad = false }: { state: ToolStateVM; isRoad?:
             <span>{t("preset.save")}</span>
           </Btn>
         </Tooltip>
-      </PresetRow>
+      </NameRow>
       {saveArmed && <PanelHint>{t("preset.save.confirm", { name: state.presetSaveArmed })}</PanelHint>}
       {state.presets.length === 0 && <PanelHint>{t(isRoad ? "preset.none.road" : "preset.none")}</PanelHint>}
       {state.presets.map((preset) => (
-        <PresetRow key={preset}>
+        <NameRow key={preset}>
           {renaming === preset ? (
             <PresetRenameInput
               name={preset}
@@ -1347,7 +1411,7 @@ const PresetSection = ({ state, isRoad = false }: { state: ToolStateVM; isRoad?:
                 $armed={state.presetArmed === preset}
                 onClick={() => cmdApplyMarkingPreset(preset)}
               >
-                <PresetName>{preset}</PresetName>
+                <Name>{preset}</Name>
               </Btn>
             </Tooltip>
           )}
@@ -1364,7 +1428,7 @@ const PresetSection = ({ state, isRoad = false }: { state: ToolStateVM; isRoad?:
               <Trash size={12} color={T.colorDanger} />
             </Btn>
           </Tooltip>
-        </PresetRow>
+        </NameRow>
       ))}
       {state.presetArmed !== "" && (
         <PanelHint>{t(isRoad ? "preset.apply.confirm.road" : "preset.apply.confirm")}</PanelHint>
@@ -1389,8 +1453,8 @@ const TemplateSaveRow = ({ fill, index, armed, savedTick }: { fill: boolean; ind
 
   return (
     <>
-      <PresetRow>
-        <PresetNameInput
+      <NameRow>
+        <TextField
           type="text"
           value={name}
           placeholder={t("template.name.placeholder")}
@@ -1404,18 +1468,20 @@ const TemplateSaveRow = ({ fill, index, armed, savedTick }: { fill: boolean; ind
             <span>{t("template.save")}</span>
           </Btn>
         </Tooltip>
-      </PresetRow>
+      </NameRow>
       {isArmed && <PanelHint>{t("template.save.confirm", { name: armed })}</PanelHint>}
     </>
   );
 };
 
 // What a fill template holds, in words: the fill style, or for stripes, grid and chevron
-// the kind, the line style, the angle and the spacing.
+// the kind, the line style, the angle and the spacing, for a raised island its surface and height.
 const fillTemplateText = (t: ReturnType<typeof useT>, template: FillTemplateVM): string =>
   isLineFill(template)
     ? t("template.fill.lines", { what: areaLabel(t, template), angle: template.fillAngle, spacing: template.fillSpacing.toFixed(1) })
-    : areaLabel(t, template);
+    : isIsland(template)
+      ? t("template.fill.island", { what: areaLabel(t, template), height: template.islandHeight.toFixed(2) })
+      : areaLabel(t, template);
 
 // The list of templates, line templates first: a click on one picks it for the next line
 // or fill, as picking it at the top of the "next" style list does; Rename and Delete work
@@ -1432,7 +1498,7 @@ const TemplateSection = ({ state }: { state: ToolStateVM }) => {
       fill: false,
       name: template.name,
       inUse: state.lineTemplate === template.name,
-      preview: <LineStylePreview style={template.style} width={28} height={8} />,
+      preview: <LineStylePreview style={template.style} width={28} height={8} colour={lookTextColour(template.look)} />,
       tooltip: t("template.pick.tooltip.line", { what: styleLabel(t, template.style), curv: template.curv }),
     })),
     ...state.fillTemplates.map((template) => ({
@@ -1450,7 +1516,7 @@ const TemplateSection = ({ state }: { state: ToolStateVM }) => {
       <SectionTitle>{t("section.templates")}</SectionTitle>
       {rows.length === 0 && <PanelHint>{t("template.none")}</PanelHint>}
       {rows.map((row) => (
-        <PresetRow key={row.key}>
+        <NameRow key={row.key}>
           {renaming === row.key ? (
             <PresetRenameInput
               name={row.name}
@@ -1466,8 +1532,8 @@ const TemplateSection = ({ state }: { state: ToolStateVM }) => {
                 style={PRESET_BTN_STYLE}
                 onClick={() => (row.fill ? cmdPickFillTemplate(row.name) : cmdPickLineTemplate(row.name))}
               >
-                <SwatchWrap style={TEMPLATE_SWATCH_STYLE}>{row.preview}</SwatchWrap>
-                <PresetName>{row.inUse ? `${row.name} · ${t("template.inUse")}` : row.name}</PresetName>
+                <TemplateSwatch>{row.preview}</TemplateSwatch>
+                <Name>{row.inUse ? `${row.name} · ${t("template.inUse")}` : row.name}</Name>
               </Btn>
             </Tooltip>
           )}
@@ -1484,7 +1550,7 @@ const TemplateSection = ({ state }: { state: ToolStateVM }) => {
               <Trash size={12} color={T.colorDanger} />
             </Btn>
           </Tooltip>
-        </PresetRow>
+        </NameRow>
       ))}
     </>
   );
@@ -1579,14 +1645,14 @@ const CurvatureInput = ({ line }: { line: LineVM }) => {
   };
 
   return (
-    <CurvRow>
+    <NumberRow>
       <Tooltip content={t("line.curvature.tooltip")}>
-        <CurvLabel>{t("line.curvature")}</CurvLabel>
+        <WideLabel>{t("line.curvature")}</WideLabel>
       </Tooltip>
       <Tooltip content={t("line.curvature.step")}>
-        <CurvStepBtn onClick={(e: ReactMouseEvent<HTMLButtonElement>) => step(-1, e)}>−</CurvStepBtn>
+        <IconBtn onClick={(e: ReactMouseEvent<HTMLButtonElement>) => step(-1, e)}>−</IconBtn>
       </Tooltip>
-      <CurvInput
+      <NumberInput
         type="text"
         value={draft ?? String(line.curv)}
         onChange={(e: ChangeEvent<HTMLInputElement>) =>
@@ -1598,19 +1664,19 @@ const CurvatureInput = ({ line }: { line: LineVM }) => {
         }}
       />
       <Tooltip content={t("line.curvature.step")}>
-        <CurvStepBtn onClick={(e: ReactMouseEvent<HTMLButtonElement>) => step(1, e)}>+</CurvStepBtn>
+        <IconBtn onClick={(e: ReactMouseEvent<HTMLButtonElement>) => step(1, e)}>+</IconBtn>
       </Tooltip>
-      <CurvUnit>%</CurvUnit>
+      <SmallLabel>%</SmallLabel>
       {line.curv !== CURV_DEFAULT && (
         <Tooltip content={t("line.curvature.reset")}>
-          <CurvResetBtn
+          <IconBtn
             onClick={() => cmdSetLineCurvature(line.lineIndex, CURV_DEFAULT)}
           >
             <Cycle size={12} />
-          </CurvResetBtn>
+          </IconBtn>
         </Tooltip>
       )}
-    </CurvRow>
+    </NumberRow>
   );
 };
 
@@ -1655,7 +1721,7 @@ const RoadSection = ({ state }: { state: ToolStateVM }) => {
   const options: DropdownOption<number>[] = [
     { value: ROAD_LINE.Game, label: t("road.line.game") },
     { value: ROAD_LINE.Hidden, label: t("road.line.hidden"), preview: <EyeOff size={12} /> },
-    ...makeLineStyleOptions(t, pinned.lineStyles),
+    ...onlyPaint(makeLineStyleOptions(t, pinned.lineStyles)),
   ];
   const stretchShown = state.stretchApplied + state.stretchSkipped > 0;
   const typeStatus: StringKey | null =
@@ -1670,9 +1736,9 @@ const RoadSection = ({ state }: { state: ToolStateVM }) => {
       <ToggleRow>
         <FieldLabel>{t("node.vanilla.label")}</FieldLabel>
         <Tooltip content={t("road.vanilla.tooltip")}>
-          <IconToggleBtn $active={state.vanillaHidden} onClick={cmdToggleVanillaMarkings}>
+          <IconBtn $active={state.vanillaHidden} onClick={cmdToggleVanillaMarkings}>
             {state.vanillaHidden ? <EyeOff size={14} /> : <Eye size={14} />}
-          </IconToggleBtn>
+          </IconBtn>
         </Tooltip>
       </ToggleRow>
 
@@ -1712,7 +1778,7 @@ const RoadSection = ({ state }: { state: ToolStateVM }) => {
 
 // The entry for the road type's default, with what that is: a choice for the line like the
 // others, so its label and sample are those of the entry it stands for.
-const typeDefaultOption = (t: ReturnType<typeof useT>, typeChoice: number): DropdownOption<number> => ({
+const typeDefaultOption = (t: ReturnType<typeof useT>, typeChoice: number, typeLook: string): DropdownOption<number> => ({
   value: ROAD_LINE.TypeDefault,
   label: t("road.line.type", {
     what: typeChoice === ROAD_LINE.Hidden ? t("road.line.hidden")
@@ -1721,137 +1787,70 @@ const typeDefaultOption = (t: ReturnType<typeof useT>, typeChoice: number): Drop
   }),
   preview: typeChoice === ROAD_LINE.Hidden ? <EyeOff size={12} />
     : typeChoice === ROAD_LINE.Game ? undefined
-    : <LineStylePreview style={typeChoice} width={28} height={8} />,
+    : <LineStylePreview style={typeChoice} width={28} height={8} colour={lookTextColour(typeLook)} />,
 });
 
 const RoadLineRow = ({ line, options }: { line: RoadLineVM; options: DropdownOption<number>[] }) => {
   const t = useT();
   const title = t("road.line.title", { n: line.rowIndex + 1 });
   return (
-    <FieldRow
-      onMouseEnter={() => cmdSetHoveredRoadLine(line.rowIndex)}
-      onMouseLeave={() => cmdSetHoveredRoadLine(-1)}
-    >
-      <Tooltip content={t("road.line.tooltip")}>
-        <FieldLabel>{line.painted ? title : `${title} · ${t("road.line.unpainted")}`}</FieldLabel>
-      </Tooltip>
-      <Dropdown
-        value={line.choice}
-        options={line.hasTypeDefault ? [typeDefaultOption(t, line.typeChoice), ...options] : options}
-        onChange={(choice) => cmdSetRoadLine(line.rowIndex, choice)}
-        onTogglePin={(v) => { if (v >= 0) cmdTogglePinLineStyle(v); }}
-      />
-    </FieldRow>
-  );
-};
-
-// The roads entering the junction, each with its crosswalk paint switch. Hovering a row
-// draws that road's edge at the junction.
-const ApproachList = ({ approaches }: { approaches: ApproachVM[] }) => {
-  const t = useT();
-  if (approaches.length === 0) return null;
-  return (
     <>
-      <FieldLabel>{t("section.approaches")}</FieldLabel>
-      {approaches.map((a) => (
-        <ToggleRow
-          key={a.approachIndex}
-          onMouseEnter={() => cmdSetHoveredApproach(a.approachIndex)}
-          onMouseLeave={() => cmdSetHoveredApproach(-1)}
-        >
-          <FieldLabel>{`${t("approach.title", { n: a.approachIndex + 1 })} · ${t("approach.crosswalk")}`}</FieldLabel>
-          <Tooltip content={t("approach.crosswalk.tooltip")}>
-            <IconToggleBtn
-              $active={a.hideCrosswalk}
-              onClick={() => cmdToggleApproachCrosswalk(a.approachIndex)}
-            >
-              {a.hideCrosswalk ? <EyeOff size={14} /> : <Eye size={14} />}
-            </IconToggleBtn>
-          </Tooltip>
-        </ToggleRow>
-      ))}
+      <FieldRow
+        onMouseEnter={() => cmdSetHoveredRoadLine(line.rowIndex)}
+        onMouseLeave={() => cmdSetHoveredRoadLine(-1)}
+      >
+        <Tooltip content={t("road.line.tooltip")}>
+          <FieldLabel>{line.painted ? title : `${title} · ${t("road.line.unpainted")}`}</FieldLabel>
+        </Tooltip>
+        <Dropdown
+          value={line.choice}
+          options={line.hasTypeDefault ? [typeDefaultOption(t, line.typeChoice, line.typeLook), ...options] : options}
+          onChange={(choice) => cmdSetRoadLine(line.rowIndex, choice)}
+          onTogglePin={(v) => { if (v >= 0) cmdTogglePinLineStyle(v); }}
+        />
+      </FieldRow>
+      {/* Only a line painted in one of the editor's styles has a look of its own. */}
+      {line.choice >= 0 && (
+        <LineLookEditor styles={[line.choice]} look={line.look} onChange={(look) => cmdSetRoadLineLook(line.rowIndex, look)} />
+      )}
     </>
   );
 };
 
-// A number with −/+ steppers and a text field, committed on Enter or blur and clamped; the
-// curvature field's pattern, for any unit. Shift+click steps by bigStep.
-const NumberField = ({
-  label,
-  tooltip,
-  unit,
-  value,
-  decimals,
-  step,
-  bigStep,
-  min,
-  max,
-  resetTo,
-  resetTooltip,
-  onCommit,
-}: {
-  label: string;
-  tooltip: string;
-  unit: string;
-  value: number;
-  decimals: number;
-  step: number;
-  bigStep: number;
-  min: number;
-  max: number;
-  resetTo?: number;
-  resetTooltip?: string;
-  onCommit: (value: number) => void;
-}) => {
+// The roads with a painted crosswalk at the junction, each with its crosswalk style: the game's
+// own, none or one of TLM's patterns. Hovering a row draws that road's edge at the junction.
+const ApproachList = ({ approaches, styles }: { approaches: ApproachVM[]; styles: number[] }) => {
   const t = useT();
-  const [draft, setDraft] = useState<string | null>(null);
-  const clamp = (v: number) => Math.max(min, Math.min(max, v));
-  const round = (v: number) => Number(v.toFixed(decimals));
-
-  const commit = () => {
-    if (draft === null) return;
-    const v = parseFloat(draft.replace(",", "."));
-    if (!isNaN(v)) onCommit(round(clamp(v)));
-    setDraft(null);
-  };
-
-  const stepBy = (dir: 1 | -1, e: ReactMouseEvent<HTMLButtonElement>) => {
-    const parsed = draft !== null ? parseFloat(draft.replace(",", ".")) : NaN;
-    const base = !isNaN(parsed) ? parsed : value;
-    setDraft(null);
-    onCommit(round(clamp(base + dir * (e.shiftKey ? bigStep : step))));
-  };
-
+  const options: DropdownOption<number>[] = [
+    { value: CROSSWALK_GAME, label: t(crosswalkKey(CROSSWALK_GAME)) },
+    { value: CROSSWALK_NONE, label: t(crosswalkKey(CROSSWALK_NONE)), preview: <EyeOff size={12} /> },
+    ...styles.map((s) => ({ value: s, label: t(crosswalkKey(s)), preview: <CrosswalkPreview style={s} /> })),
+  ];
   return (
-    <CurvRow>
-      <Tooltip content={tooltip}>
-        <CurvLabel>{label}</CurvLabel>
-      </Tooltip>
-      <Tooltip content={t("number.step")}>
-        <CurvStepBtn onClick={(e: ReactMouseEvent<HTMLButtonElement>) => stepBy(-1, e)}>−</CurvStepBtn>
-      </Tooltip>
-      <CurvInput
-        type="text"
-        value={draft ?? value.toFixed(decimals)}
-        onChange={(e: ChangeEvent<HTMLInputElement>) =>
-          setDraft(e.target.value.replace(/[^0-9.,-]/g, "").slice(0, 6))
-        }
-        onBlur={commit}
-        onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
-          if (e.key === "Enter") commit();
-        }}
-      />
-      <Tooltip content={t("number.step")}>
-        <CurvStepBtn onClick={(e: ReactMouseEvent<HTMLButtonElement>) => stepBy(1, e)}>+</CurvStepBtn>
-      </Tooltip>
-      <CurvUnit>{unit}</CurvUnit>
-      {resetTo !== undefined && value !== resetTo && (
-        <Tooltip content={resetTooltip ?? ""}>
-          <CurvResetBtn onClick={() => onCommit(resetTo)}>
-            <Cycle size={12} />
-          </CurvResetBtn>
-        </Tooltip>
-      )}
-    </CurvRow>
+    <>
+      <FieldLabel>{t("section.approaches")}</FieldLabel>
+      {approaches.length === 0 && <PanelHint>{t("approach.none")}</PanelHint>}
+      {approaches.map((a) => (
+        <FieldRow
+          key={a.approachIndex}
+          onMouseEnter={() => cmdSetHoveredApproach(a.approachIndex)}
+          onMouseLeave={() => cmdSetHoveredApproach(-1)}
+        >
+          <Tooltip content={t("approach.crosswalk.tooltip")}>
+            <FieldLabel>{`${t("approach.title", { n: a.approachIndex + 1 })} · ${t("approach.crosswalk")}`}</FieldLabel>
+          </Tooltip>
+          <Dropdown
+            value={a.crosswalk}
+            options={
+              // A pattern whose picture could not be loaded is only named where it is set.
+              options.some((o) => o.value === a.crosswalk)
+                ? options
+                : [...options, { value: a.crosswalk, label: t("crosswalk.unavailable", { style: t(crosswalkKey(a.crosswalk)) }) }]
+            }
+            onChange={(choice) => cmdSetApproachCrosswalk(a.approachIndex, choice)}
+          />
+        </FieldRow>
+      ))}
+    </>
   );
 };

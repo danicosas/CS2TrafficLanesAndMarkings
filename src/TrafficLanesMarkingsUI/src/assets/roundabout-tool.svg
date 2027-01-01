@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Roundabout builder tool button: a ring with four roads joined to it and an arrow round its
+       middle. White-on-transparent to match the other tool box icons. -->
+  <circle cx="24" cy="24" r="12" stroke="#ffffff" stroke-width="5"/>
+  <path d="M24 3 V9 M24 39 V45 M3 24 H9 M39 24 H45" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  <path d="M28 24 A4 4 0 1 0 24 28" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M22 25.5 L25 28 L22 30.5" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

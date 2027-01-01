@@ -12,7 +12,8 @@ namespace TrafficLanesMarkings.Systems.UI
     //     (TLMToolSystemBase.CollectIcons); this projects them to the screen and publishes
     //     them, and hooks/worldIcons.ts draws them;
     //   - the hints panel: the active tool's hint key and its transient message;
-    //   - the options the UI needs from the settings (hints shown, overlay opacity).
+    //   - the options the UI needs from the settings (hints shown, overlay opacity, and the
+    //     transparency and scale of TLM's windows).
     public partial class TLMUISystem
     {
         // Icons this far outside the screen edge are dropped, in pixels.
@@ -23,7 +24,8 @@ namespace TrafficLanesMarkings.Systems.UI
         private ValueBindingHelper<UiOptionsVM> _uiOptions;
         private ulong _lastIconsHash;
         private ulong _lastOptionsHash;
-        private string _lastHintTool, _lastHintKey, _lastHintMessage;
+        private string _lastHintTool, _lastHintKey, _lastHintMessage, _lastUndergroundKey;
+        private bool _lastUnderground;
         private readonly List<WorldIcon> _iconScratch = new List<WorldIcon>();
         private readonly List<WorldIconVM> _iconVMScratch = new List<WorldIconVM>();
         // Whether the tool box is open, reported by the UI; persistent overlays follow it.
@@ -57,6 +59,10 @@ namespace TrafficLanesMarkings.Systems.UI
             Mod.Settings.Apply();
         }
 
+        /// <summary>The player's interface scale for TLM's windows, in percent.</summary>
+        private static int InterfaceScale
+            => Mod.Settings == null ? 100 : math.clamp(Mod.Settings.InterfaceScale, TLMSetting.kMinInterfaceScale, TLMSetting.kMaxInterfaceScale);
+
         private static UiOptionsVM BuildUiOptions()
         {
             var settings = Mod.Settings;
@@ -65,6 +71,8 @@ namespace TrafficLanesMarkings.Systems.UI
                 hintsVisible = settings == null || settings.HintsVisible,
                 toolboxLocked = settings != null && settings.ToolboxLocked,
                 overlayOpacity = settings == null ? 1f : math.clamp(settings.OverlayOpacity / 100f, 0.1f, 1f),
+                windowOpacity = settings == null ? 1f : math.clamp(1f - settings.WindowTransparency / 100f, 0.1f, 1f),
+                interfaceScale = InterfaceScale / 100f,
             };
         }
 
@@ -77,6 +85,8 @@ namespace TrafficLanesMarkings.Systems.UI
             h.Add(vm.hintsVisible);
             h.Add(vm.toolboxLocked);
             h.Add(vm.overlayOpacity);
+            h.Add(vm.windowOpacity);
+            h.Add(vm.interfaceScale);
             if (h.Value == _lastOptionsHash) return;
             _lastOptionsHash = h.Value;
             _uiOptions.Value = vm;
@@ -84,18 +94,24 @@ namespace TrafficLanesMarkings.Systems.UI
 
         private void RefreshToolHint()
         {
-            string tool = "", hint = "", message = "";
+            string tool = "", hint = "", message = "", undergroundKey = "";
+            bool underground = false;
             if (_toolSystem.activeTool is TLMToolSystemBase active)
             {
                 tool = active.ToolKey ?? "";
                 hint = active.HintKey ?? "";
                 message = active.MessageKey ?? "";
+                underground = active.Underground;
+                undergroundKey = active.UndergroundKeyText;
             }
-            if (tool == _lastHintTool && hint == _lastHintKey && message == _lastHintMessage) return;
+            if (tool == _lastHintTool && hint == _lastHintKey && message == _lastHintMessage
+                && underground == _lastUnderground && undergroundKey == _lastUndergroundKey) return;
             _lastHintTool = tool;
             _lastHintKey = hint;
             _lastHintMessage = message;
-            _toolHint.Value = new ToolHintVM { tool = tool, hint = hint, message = message };
+            _lastUnderground = underground;
+            _lastUndergroundKey = undergroundKey;
+            _toolHint.Value = new ToolHintVM { tool = tool, hint = hint, message = message, underground = underground, undergroundKey = undergroundKey };
         }
 
         /// <summary>Collects the icons of the active tool (full detail) and, while the tool

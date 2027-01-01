@@ -21,7 +21,7 @@ namespace TrafficLanesMarkings.Components
         public int vertexCount;
 
         // Version 2. Surface: one game Area entity of styleId (MarkingAreaEmissionSystem).
-        // The other kinds are painted with lines of fillLineStyle clipped to the outline
+        // Stripes, grid and chevron are painted with lines of fillLineStyle clipped to the outline
         // (MarkingFillEmissionSystem); styleId is kept for when the player switches back.
         public MarkingFillKind fillKind;
         // Stripe angle against the outline's longest edge, in degrees.
@@ -30,6 +30,40 @@ namespace TrafficLanesMarkings.Components
         public float fillSpacingM;
         // A MarkingStyle value.
         public int fillLineStyle;
+
+        // Version 3. Island: a raised block with a kerb (IslandRenderSystem), in metres. Nothing
+        // drives over it: CustomLaneSystem.Islands.cs leaves out the lanes that cross it.
+        public IslandSurface islandSurface;
+        public float islandHeightM;
+        // The ring of kerb stones around the surface; 0: the surface goes to the edge.
+        public float kerbWidthM;
+        // The corners of the outline are rounded by this much (MarkingAreaPiece has the result).
+        public float cornerRadiusM;
+
+        /// <summary>A raised island that is there, not hidden.</summary>
+        public bool IsIsland => visible && fillKind == MarkingFillKind.Island;
+
+        /// <summary>The fill as an island of this surface. One that never was an island gets the
+        /// settings a new one has.</summary>
+        public void MakeIsland(IslandSurface surface)
+        {
+            fillKind = MarkingFillKind.Island;
+            islandSurface = surface;
+            if (islandHeightM > 0f) return;
+            islandHeightM = kDefaultIslandHeightM;
+            kerbWidthM = kDefaultKerbWidthM;
+            cornerRadiusM = kDefaultCornerRadiusM;
+        }
+
+        /// <summary>Takes the island settings of a file, within the limits of the panel's
+        /// fields.</summary>
+        public void SetIsland(IslandSurface surface, float heightM, float kerbM, float radiusM)
+        {
+            islandSurface = surface;
+            islandHeightM = math.clamp(heightM, kMinIslandHeightM, kMaxIslandHeightM);
+            kerbWidthM = math.clamp(kerbM, 0f, kMaxKerbWidthM);
+            cornerRadiusM = math.clamp(radiusM, 0f, kMaxCornerRadiusM);
+        }
 
         /// <summary>The area's slice of a vertex buffer with <paramref name="length"/> entries,
         /// <paramref name="end"/> not included.</summary>
@@ -44,7 +78,18 @@ namespace TrafficLanesMarkings.Components
         public const float kMinFillSpacingM = 0.5f;
         public const float kMaxFillSpacingM = 10f;
 
-        private const int kVersion = 2;
+        // The first game's Intersection Marking Tool: 0.3 m high, sharp corners, both widths up to
+        // 10 m. The height is limited as that of TLM's pavement line, whose kerb line gives the
+        // width of the kerb.
+        public const float kDefaultIslandHeightM = 0.3f;
+        public const float kMinIslandHeightM = 0.05f;
+        public const float kMaxIslandHeightM = 1f;
+        public const float kDefaultKerbWidthM = 0.2f;
+        public const float kMaxKerbWidthM = 10f;
+        public const float kDefaultCornerRadiusM = 0f;
+        public const float kMaxCornerRadiusM = 10f;
+
+        private const int kVersion = 3;
 
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
@@ -57,6 +102,10 @@ namespace TrafficLanesMarkings.Components
             writer.Write(fillAngleDeg);
             writer.Write(fillSpacingM);
             writer.Write(fillLineStyle);
+            writer.Write((byte)islandSurface);
+            writer.Write(islandHeightM);
+            writer.Write(kerbWidthM);
+            writer.Write(cornerRadiusM);
         }
 
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
@@ -82,6 +131,22 @@ namespace TrafficLanesMarkings.Components
                 fillSpacingM = kDefaultFillSpacingM;
                 fillLineStyle = (int)MarkingStyle.Solid;
             }
+            if (version >= 3)
+            {
+                reader.Read(out byte surface);
+                islandSurface = (IslandSurface)surface;
+                reader.Read(out islandHeightM);
+                reader.Read(out kerbWidthM);
+                reader.Read(out cornerRadiusM);
+            }
+            else
+            {
+                // There were no islands; a fill turned into one gets its settings then (MakeIsland).
+                islandSurface = IslandSurface.Pavement;
+                islandHeightM = 0f;
+                kerbWidthM = 0f;
+                cornerRadiusM = 0f;
+            }
         }
     }
 
@@ -97,6 +162,22 @@ namespace TrafficLanesMarkings.Components
         // V shapes: stripes at +fillAngleDeg on one side of the outline's axis and at
         // -fillAngleDeg on the other, meeting on the axis.
         Chevron = 3,
+        // No paint: a raised block with a kerb, topped with MarkingArea.islandSurface.
+        Island = 4,
+    }
+
+    /// <summary>What lies on top of a raised island: the five island looks of the first game's
+    /// Intersection Marking Tool. Saved as a byte in <see cref="MarkingArea.islandSurface"/>; append
+    /// only. An unknown value is drawn as <see cref="Pavement"/>.</summary>
+    public enum IslandSurface : byte
+    {
+        Pavement = 0,
+        Grass = 1,
+        Gravel = 2,
+        // Bare earth.
+        Ruined = 3,
+        // Rock.
+        Cliff = 4,
     }
 
     /// <summary>What an area vertex is anchored to. Saved as a byte in
@@ -117,6 +198,11 @@ namespace TrafficLanesMarkings.Components
     {
         Straight = 0,    // chord between the two anchors
         LineBezier = 1,  // both anchors lie on the same MarkingLine: follow its curve
+        // Both anchors are lane endpoints: the curve a line between the two would start with
+        // (MarkingCurveBuilder.AdaptivePullFactor), which follows the bend of the road or, across a
+        // junction, leads from the one road into the other. Without a line there; the ring of the
+        // Roundabout builder has it (RingApron).
+        Arc = 2,
     }
 
     /// <summary>
@@ -138,9 +224,10 @@ namespace TrafficLanesMarkings.Components
         // Stable identity for kind 0/1, the same scheme that keeps MarkingLine valid across loads:
         //   kind 0: refEdgeA = the endpoint's road edge, refGap = its gap index;
         //   kind 1: refEdgeA/refEdgeB = the corner's edge pair (refEdgeB may be Null).
-        // refPos is the world position at draw time. It tells apart the two standalone kerb
-        // corners of one edge (both are edgeA + Null) and recovers vertices whose road
-        // composition changed. refEdgeA == Entity.Null on kind 0/1 marks a version 1 vertex.
+        // refPos is the world position at draw time; MarkingMotionSystem keeps it with the road when
+        // that moves. It tells apart the two standalone kerb corners of one edge (both are edgeA +
+        // Null) and recovers vertices whose road composition changed. refEdgeA == Entity.Null on
+        // kind 0/1 marks a version 1 vertex.
         public Entity refEdgeA;
         public Entity refEdgeB;
         public int refGap;

@@ -42,9 +42,18 @@ namespace TrafficLanesMarkings.Systems.Topology
         // A node waited for its edges on the last scan (see RecomputeIfChanged), so scan again.
         private bool _retryPending;
 
+        // Nodes split again per frame after a threshold changed.
+        private const int kResplitPerFrame = 100;
+        // A change counts once the thresholds have been the same for this long (about a second): a
+        // slider passes through values the player does not mean, and parts that are joined at one of
+        // them lose the style and visibility they had of their own.
+        private const int kSettleFrames = 60;
+        private int _seenThresholds;
+        private int _settleFrames;
+        private readonly List<Entity> _resplit = new List<Entity>();
+
         // Defaults of the four split-filter thresholds, which are user settings. They are read on
-        // every node rebuild, so a change reaches a junction when its lines are next edited, and
-        // every junction after a load (MarkingTopologyState is not saved).
+        // every node rebuild; WatchThresholds has every node rebuilt after a change.
 
         // Crossings within this distance of any line endpoint are ignored. Two lines leaving the
         // same dot overlap for the first metres and report a string of false hits there. 2 m is
@@ -101,7 +110,7 @@ namespace TrafficLanesMarkings.Systems.Topology
         {
             // Change filters work per chunk and include writes by other systems since this one
             // last ran; its own writes don't count.
-            if (!_retryPending && _changedLines.IsEmpty && _changedStates.IsEmpty && _nodesWithoutState.IsEmpty)
+            if (!WatchThresholds() && !_retryPending && _changedLines.IsEmpty && _changedStates.IsEmpty && _nodesWithoutState.IsEmpty)
                 return;
 
             _retryPending = false;
@@ -116,6 +125,39 @@ namespace TrafficLanesMarkings.Systems.Topology
                 }
             }
             if (rewritten > 0) log.Debug($"MarkingTopologySystem: recomputed segments on {rewritten} node(s)");
+        }
+
+        /// <summary>After a change of the thresholds, has the nodes split again, a batch per
+        /// frame. True when there are some to split in this frame.</summary>
+        private bool WatchThresholds()
+        {
+            TLMSetting settings = Mod.Settings;
+            if (settings == null) return false;
+            var h = Fnv1a.Create();
+            h.Add(settings.SegmentMinLengthM);
+            h.Add(settings.SegmentAnchorDeadZoneM);
+            h.Add(settings.SegmentMinCrossingAngleDeg);
+            h.Add(settings.SegmentHitClusterM);
+            int thresholds = h.Value32;
+            if (thresholds != _seenThresholds)
+            {
+                // The first time there is nothing that was split with others.
+                if (_seenThresholds != 0) _settleFrames = kSettleFrames;
+                _seenThresholds = thresholds;
+            }
+            else if (_settleFrames > 0 && --_settleFrames == 0)
+            {
+                _resplit.Clear();
+                using var nodes = _nodesWithLines.ToEntityArray(Allocator.Temp);
+                for (int i = 0; i < nodes.Length; i++) _resplit.Add(nodes[i]);
+                log.Info($"marking topology: thresholds changed, {_resplit.Count} junctions and roads to split again");
+            }
+            if (_resplit.Count == 0) return false;
+            int first = math.max(0, _resplit.Count - kResplitPerFrame);
+            for (int i = first; i < _resplit.Count; i++)
+                if (EntityManager.HasComponent<MarkingTopologyState>(_resplit[i])) EntityManager.SetComponentData(_resplit[i], new MarkingTopologyState { linesHash = 0 });
+            _resplit.RemoveRange(first, _resplit.Count - first);
+            return true;
         }
 
         private enum RebuildResult { Unchanged, Rebuilt, Deferred }
@@ -470,7 +512,7 @@ namespace TrafficLanesMarkings.Systems.Topology
         }
 
         /// <summary>Removes everything drawn on <paramref name="owner"/> (lines, their parts,
-        /// fills, dot offsets) and has it rebuilt, so emission despawns the mod's lanes and fill
+        /// fills, dot offsets, symbols) and has it rebuilt, so emission despawns the mod's lanes and fill
         /// entities there. Buffers are cleared, not removed, for the same reason.</summary>
         public static void ClearDrawn(EntityManager em, Entity owner)
         {
@@ -481,9 +523,18 @@ namespace TrafficLanesMarkings.Systems.Topology
             if (em.HasBuffer<MarkingAreaPiece>(owner)) em.GetBuffer<MarkingAreaPiece>(owner).Clear();
             if (em.HasBuffer<MarkingAreaPieceVertex>(owner)) em.GetBuffer<MarkingAreaPieceVertex>(owner).Clear();
             if (em.HasBuffer<MarkingPointOffset>(owner)) em.RemoveComponent<MarkingPointOffset>(owner);
+            if (em.HasBuffer<MarkingSymbol>(owner)) em.GetBuffer<MarkingSymbol>(owner).Clear();
+            Invalidate(em, owner);
+            em.MarkUpdated(owner);
+        }
+
+        /// <summary>Has both topology systems work the lines and fills of
+        /// <paramref name="owner"/> out again, for a change their hashes do not cover. The caller
+        /// marks the owner Updated, or leaves that to the rebuild of the next frame.</summary>
+        public static void Invalidate(EntityManager em, Entity owner)
+        {
             if (em.HasComponent<MarkingTopologyState>(owner)) em.SetComponentData(owner, new MarkingTopologyState { linesHash = 0 });
             if (em.HasComponent<MarkingAreaTopologyState>(owner)) em.SetComponentData(owner, new MarkingAreaTopologyState { combinedHash = 0 });
-            em.MarkUpdated(owner);
         }
 
         /// <summary>True if <paramref name="p"/> is within <paramref name="marginM"/> (in XZ) of

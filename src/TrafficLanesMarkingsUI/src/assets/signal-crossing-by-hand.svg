@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Manual/Timed Traffic Lights: the crossing beside it is set by hand. Amber rim, pedestrian and a hand. -->
+  <circle cx="24" cy="24" r="21.5" fill="#141a24" fill-opacity="0.92" stroke="#ffc83d" stroke-width="3"/>
+  <circle cx="17" cy="13" r="2.8" fill="#f0fbff"/>
+  <path d="M16.5 18 L15 27 M15 27 L11 34 M15 27 L19 34 M16 20 L11.5 24 M16 20 L21 22.5" stroke="#f0fbff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M28 27 V20 M31 26 V17.5 M34 26 V18.5 M37 27 V21" stroke="#ffc83d" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M27 26 H38 V30 C38 33.5 35.5 35.5 32.5 35.5 C29.5 35.5 28 34 26.5 31.5 L24.5 28" fill="#ffc83d" stroke="#ffc83d" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

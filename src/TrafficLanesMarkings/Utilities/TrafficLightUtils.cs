@@ -91,6 +91,8 @@ namespace TrafficLanesMarkings.Utilities
             if (hasLights) return JunctionLightState.On;
             if ((general & (CompositionFlags.General.Intersection | CompositionFlags.General.Crosswalk)) == 0)
                 return JunctionLightState.NotEligible;
+            // A node type without lights, chosen with Junction Shape.
+            if (JunctionTypeUtils.BarsLights(em, node)) return JunctionLightState.NotEligible;
             return JunctionLightState.Off;
         }
 
@@ -130,6 +132,75 @@ namespace TrafficLanesMarkings.Utilities
             else em.AddComponentData(node, upgraded);
         }
 
+        /// <summary>Whether the junction has a manual setting or a timed program. Its lights
+        /// then stay: whoever takes lights away asks here first, and
+        /// <see cref="KeepLights"/> undoes what other tools take away. Not while the city's Timed
+        /// Traffic Lights switch is off. While another mod runs the lights it is: the program is
+        /// only stood down, and a junction that loses its lights loses its program
+        /// (TrafficLightProgramValidationSystem).</summary>
+        public static bool IsProtected(EntityManager em, Entity node)
+            => TrafficLightProgramUtils.HasProgram(em, node)
+               && Systems.City.CitySettingsSystem.IsOn(Feature.TimedTrafficLights);
+
+        /// <summary>For TrafficLightChoiceSystem, on a junction with a program that is being
+        /// rebuilt: asks for its lights in the road-upgrade flags, as <see cref="SetLights"/>
+        /// does, without a rebuild. Returns true when they had been taken away: a "no
+        /// lights" or an all-way stop was set, which is dropped and the lights recorded as
+        /// the player's.</summary>
+        public static bool KeepLights(EntityManager em, Entity node)
+        {
+            const CompositionFlags.General kTaken = CompositionFlags.General.RemoveTrafficLights | CompositionFlags.General.AllWayStop;
+            bool hadUpgrade = em.HasComponent<Upgraded>(node);
+            Upgraded upgraded = hadUpgrade ? em.GetComponentData<Upgraded>(node) : default;
+            var general = upgraded.m_Flags.m_General;
+            bool taken = (general & kTaken) != 0;
+            if (!taken && (general & CompositionFlags.General.TrafficLights) != 0) return false;
+            upgraded.m_Flags.m_General = AskForLights(general);
+            if (hadUpgrade) em.SetComponentData(node, upgraded);
+            else em.AddComponentData(node, upgraded);
+            if (taken) SetChoice(em, node, TrafficLightChoiceKind.PlayerOn);
+            return taken;
+        }
+
+        /// <summary>Whether the player decided about the junction's lights with the tool. What the
+        /// city's policy did is no choice of the player's.</summary>
+        public static bool HasPlayerChoice(EntityManager em, Entity node)
+            => GetChoice(em, node) is TrafficLightChoiceKind.PlayerOff or TrafficLightChoiceKind.PlayerOn;
+
+        /// <summary>For a junction that got roads of another one (Edit Network, Join nodes and Split
+        /// node): what the player chose for the lights there counts for it too, without a rebuild,
+        /// unless the player decided otherwise for it. Lights the player added only where it is a
+        /// junction (<paramref name="isJunction"/>). The city's policy sees to itself. Returns
+        /// whether the junction has the choice now.</summary>
+        public static bool CopyChoice(EntityManager em, Entity from, Entity to, bool isJunction)
+        {
+            if (!HasPlayerChoice(em, from)) return false;
+            bool on = GetChoice(em, from) == TrafficLightChoiceKind.PlayerOn;
+            if ((on && !isJunction) || IsDecidedAgainst(em, to, on)) return false;
+            if (on) KeepLights(em, to);
+            else WriteRemoveFlag(em, to);
+            SetChoice(em, to, on ? TrafficLightChoiceKind.PlayerOn : TrafficLightChoiceKind.PlayerOff);
+            return true;
+        }
+
+        /// <summary>Whether the player wants the junction's lights the other way than
+        /// <paramref name="on"/>: by the tool, by a program, or by the game's road tools.</summary>
+        private static bool IsDecidedAgainst(EntityManager em, Entity node, bool on)
+        {
+            var own = GetChoice(em, node);
+            if (own == TrafficLightChoiceKind.PlayerOn) return !on;
+            if (own == TrafficLightChoiceKind.PlayerOff) return on;
+            if (TrafficLightProgramUtils.HasProgram(em, node)) return !on;
+            if (own == TrafficLightChoiceKind.PolicyOff || !em.HasComponent<Upgraded>(node)) return false;
+            var against = on ? CompositionFlags.General.RemoveTrafficLights | CompositionFlags.General.AllWayStop : CompositionFlags.General.TrafficLights;
+            return (em.GetComponentData<Upgraded>(node).m_Flags.m_General & against) != 0;
+        }
+
+        // An all-way stop goes too: the game treats it as "no lights".
+        private static CompositionFlags.General AskForLights(CompositionFlags.General general)
+            => (general | CompositionFlags.General.TrafficLights)
+               & ~(CompositionFlags.General.RemoveTrafficLights | CompositionFlags.General.AllWayStop);
+
         /// <summary>Whether a road meeting the node asks for traffic lights
         /// (RoadFlags.PreferTrafficLights): without one the game never gives a junction
         /// lights by itself (CompositionSelectSystem.GetNodeFlags).</summary>
@@ -168,7 +239,8 @@ namespace TrafficLanesMarkings.Utilities
 
         /// <summary>Switches the junction's traffic lights on or off and asks the game to
         /// rebuild it. Adding lights also drops an all-way stop, which the game treats as
-        /// "no lights". Does nothing for nodes that cannot be toggled; returns whether it
+        /// "no lights". Does nothing for nodes that cannot be toggled, nor when the lights of
+        /// a junction with a program would go (<see cref="IsProtected"/>); returns whether it
         /// wrote anything.
         /// <paramref name="keepSigns"/>: the city lets priority signs count at lights, so
         /// adding lights leaves them. <paramref name="remember"/>: record the choice on the
@@ -178,14 +250,18 @@ namespace TrafficLanesMarkings.Utilities
         {
             var state = GetState(em, node);
             if (state != JunctionLightState.On && state != JunctionLightState.Off) return false;
+            if (!on && IsProtected(em, node))
+            {
+                Mod.log.Info($"traffic lights at node {node.Index} stay: it has a manual or timed program");
+                return false;
+            }
 
             bool hadUpgrade = em.HasComponent<Upgraded>(node);
             Upgraded upgraded = hadUpgrade ? em.GetComponentData<Upgraded>(node) : default;
             var general = upgraded.m_Flags.m_General;
             if (on)
             {
-                general |= CompositionFlags.General.TrafficLights;
-                general &= ~(CompositionFlags.General.RemoveTrafficLights | CompositionFlags.General.AllWayStop);
+                general = AskForLights(general);
             }
             else
             {
@@ -198,8 +274,6 @@ namespace TrafficLanesMarkings.Utilities
             else em.AddComponentData(node, upgraded);
             // Signals decide at a junction with lights; as in TM:PE, its priority signs go.
             if (on && !keepSigns) PrioritySignUtils.Clear(em, node);
-            // A manual setting or timed program goes with the lights it controlled.
-            if (!on) TrafficLightProgramUtils.Remove(em, node, "its traffic lights were removed");
             SetChoice(em, node, !remember ? TrafficLightChoiceKind.None
                 : (on ? TrafficLightChoiceKind.PlayerOn : TrafficLightChoiceKind.PlayerOff));
             MarkJunctionUpdated(em, node);
@@ -209,12 +283,13 @@ namespace TrafficLanesMarkings.Utilities
         /// <summary>Takes back the choice stored for the junction's lights: both road-upgrade
         /// flags go and the game decides again. The game stores a choice made with its own
         /// road tools in the same flags, so that goes too. Returns false when there was
-        /// none.</summary>
+        /// none, and for a junction with a program, which keeps its lights.</summary>
         public static bool ResetToDefault(EntityManager em, Entity node)
         {
             const CompositionFlags.General kLightFlags = CompositionFlags.General.TrafficLights | CompositionFlags.General.RemoveTrafficLights;
             if (!em.Exists(node) || !em.HasBuffer<ConnectedEdge>(node)) return false;
             if (em.HasComponent<Temp>(node) || em.HasComponent<Deleted>(node)) return false;
+            if (IsProtected(em, node)) return false;
             bool changed = em.HasComponent<TrafficLightChoice>(node);
             if (changed) em.RemoveComponent<TrafficLightChoice>(node);
             if (em.HasComponent<Upgraded>(node))

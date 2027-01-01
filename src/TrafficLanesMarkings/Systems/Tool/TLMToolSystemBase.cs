@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Colossal.Logging;
+using Colossal.Mathematics;
 using Game.Common;
 using Game.Input;
 using Game.Net;
@@ -19,6 +20,7 @@ namespace TrafficLanesMarkings.Systems.Tool
     ///     read, so a new tool only has to exist to get a toolbar button and a toggle hotkey;
     ///   - enabling the vanilla apply / secondary apply / cancel actions while the tool runs;
     ///   - the road-network raycast and the cursor state derived from it;
+    ///   - the underground view, in which the tool works on tunnels instead of the surface;
     ///   - the input order of one frame: cancel steps back one state and closes the tool when
     ///     there is nothing left to step back from, then right-click, then left-click;
     ///   - picking a junction under the cursor, and telling a right-click from a camera drag;
@@ -60,40 +62,89 @@ namespace TrafficLanesMarkings.Systems.Tool
         private const float kMessageSeconds = 4f;
         private string _messageKey;
         private float _messageUntil;
+        // One that names lanes and roads takes longer to read.
+        private const float kLongMessageSeconds = 12f;
+        private string _messageDetail;
+
+        /// <summary>What the message on show says about this very case, put in its text at
+        /// "{detail}"; empty for most messages.</summary>
+        public string MessageDetail => MessageKey != null ? _messageDetail ?? "" : "";
 
         /// <summary>Shows a message in the hints panel for a few seconds.</summary>
         protected void ShowMessage(string messageKey)
         {
             _messageKey = messageKey;
+            _messageDetail = null;
             _messageUntil = UnityEngine.Time.realtimeSinceStartup + kMessageSeconds;
+        }
+
+        /// <summary>Shows a message with the names of what it is about (<see cref="MessageDetail"/>),
+        /// for longer.</summary>
+        protected void ShowMessage(string messageKey, string detail)
+        {
+            _messageKey = messageKey;
+            _messageDetail = detail;
+            _messageUntil = UnityEngine.Time.realtimeSinceStartup + kLongMessageSeconds;
         }
 
         /// <summary>False while the cursor is over nothing the raycast accepts.</summary>
         protected bool HitSomething { get; private set; }
-        /// <summary>Entity under the cursor, or Entity.Null.</summary>
+        /// <summary>Entity under the cursor, or Entity.Null: also beside the tunnels in the
+        /// underground view, where there is no terrain to hit.</summary>
         protected Entity HitEntity { get; private set; }
-        /// <summary>Raycast hit position; zero when nothing is hit.</summary>
+        /// <summary>Raycast hit position; zero when nothing is hit. Beside the tunnels in the
+        /// underground view: the place at the height of the last hit.</summary>
         public float3 CursorWorldPos { get; private set; }
         /// <summary>Node under the cursor, or Entity.Null.</summary>
         public Entity HoveredNode { get; private set; }
 
-        /// <summary>Whether the tool offers the underground view. Off unless a tool opts in
-        /// (Speed Limits); the switches below then do nothing.</summary>
-        protected virtual bool SupportsUnderground => false;
-
         /// <summary>Underground view on: the raycast reaches tunnels and subways instead of the
-        /// surface, and the game draws them (UndergroundViewSystem reads requireUnderground).
-        /// Switched the way the game's default tool does it: the elevation keys and the
-        /// underground button of the tool options come in through ElevationUp / ElevationDown /
-        /// ElevationScroll / SetUnderground (DefaultToolSystem.cs:758-777).</summary>
+        /// surface, and the game draws them (UndergroundViewSystem reads requireUnderground). Off
+        /// whenever the tool opens. Switched by TLM's own key (<see cref="UndergroundViewKey"/>),
+        /// and the way the game's default tool does it: the underground button of the toolbar
+        /// and the elevation keys come in through SetUnderground / ElevationUp / ElevationDown /
+        /// ElevationScroll (DefaultToolSystem.cs:758-777).</summary>
         public bool Underground { get; private set; }
 
-        public override bool allowUnderground => SupportsUnderground;
+        private UndergroundViewKey _undergroundKey;
+        // Height of the last raycast hit, for the cursor beside the tunnels.
+        private float _lastHitHeight;
+
+        /// <summary>The key that switches the underground view, as the player reads it; empty
+        /// when it has none.</summary>
+        public string UndergroundKeyText => _undergroundKey.Text;
+
+        public override bool allowUnderground => true;
 
         public override void SetUnderground(bool underground)
         {
-            if (SupportsUnderground) Underground = underground;
+            if (Underground == underground || !IsActive) return;
+            Underground = underground;
+            OnViewSwitched();
         }
+
+        /// <summary>Called when the underground view goes on or off. A tool that keeps a list of
+        /// what it shows near the camera has it collected again here.</summary>
+        protected virtual void OnViewSwitched() { }
+
+        /// <summary>The underground view is on in the TLM tool that is open.</summary>
+        public static bool IsUndergroundShown
+        {
+            get
+            {
+                // It is off in every tool that is closed.
+                for (int i = 0; i < s_Tools.Count; i++)
+                {
+                    if (s_Tools[i].Underground) return true;
+                }
+                return false;
+            }
+        }
+
+        /// <summary>Whether the overlays show what is set on this road, track or junction: on the
+        /// surface always, in the underground view only for tunnels and lowered roads, as in
+        /// TM:PE.</summary>
+        internal static bool IsInView(EntityManager em, Entity net) => !IsUndergroundShown || SpeedLimitUtils.IsUnderground(em, net);
 
         public override void ElevationUp() => SetUnderground(false);
 
@@ -108,7 +159,7 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         // A click on a road this close to one of its ends counts as a click on that junction.
         private const float kEdgeEndSnap = 8f;
-        private const float kClickMaxPixels = 6f;
+        protected const float kClickMaxPixels = 6f;
         private const float kClickMaxSeconds = 0.35f;
         private bool _rightDown;
         private UnityEngine.Vector3 _rightDownPosition;
@@ -120,12 +171,14 @@ namespace TrafficLanesMarkings.Systems.Tool
         protected override void OnCreate()
         {
             base.OnCreate();
+            _undergroundKey = new UndergroundViewKey();
             s_Tools.Add(this);
         }
 
         protected override void OnDestroy()
         {
             s_Tools.Remove(this);
+            _undergroundKey.Dispose();
             base.OnDestroy();
         }
 
@@ -139,7 +192,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             applyAction.shouldBeEnabled = true;
             secondaryApplyAction.shouldBeEnabled = true;
             cancelAction.shouldBeEnabled = true;
-            requireUnderground = SupportsUnderground && Underground;
+            Underground = false;
+            requireUnderground = false;
             OnToolActivated();
             log.Debug($"{GetType().Name}: activated");
         }
@@ -149,6 +203,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             log.Debug($"{GetType().Name}: deactivated");
             OnToolDeactivated();
             ClearCursor();
+            _undergroundKey.Release();
+            Underground = false;
             requireUnderground = false;
             base.OnStopRunning();
         }
@@ -193,31 +249,53 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         /// <summary>Roads and tracks on and above ground, nodes included; tunnels and subways
         /// instead while the underground view is on (the masks the game's net tool uses for
-        /// the two, NetToolSystem.cs:6398-6405). A tool that needs something else overrides
-        /// this and still calls the base first.</summary>
+        /// the two, NetToolSystem.cs:6398-6405). The terrain is then left out, as in the game's
+        /// tools: it lies over every tunnel, and the nearest hit wins (RaycastResult.cs). A tool
+        /// that needs something else overrides this and still calls the base first.</summary>
         public override void InitializeRaycast()
         {
             base.InitializeRaycast();
-            m_ToolRaycastSystem.typeMask = TypeMask.Net | TypeMask.Terrain;
+            m_ToolRaycastSystem.typeMask = Underground ? TypeMask.Net : TypeMask.Net | TypeMask.Terrain;
             m_ToolRaycastSystem.netLayerMask = Layer.Road | Layer.PublicTransportRoad | Layer.SubwayTrack | Layer.TrainTrack | Layer.TramTrack;
             m_ToolRaycastSystem.raycastFlags |= RaycastFlags.SubElements;
-            m_ToolRaycastSystem.collisionMask = SupportsUnderground && Underground
+            m_ToolRaycastSystem.collisionMask = Underground
                 ? CollisionMask.Underground
                 : CollisionMask.OnGround | CollisionMask.Overground;
         }
 
         protected sealed override JobHandle OnUpdate(JobHandle inputDeps)
         {
-            requireUnderground = SupportsUnderground && Underground;
+            SetUnderground(_undergroundKey.Update(Underground));
+            requireUnderground = Underground;
             HitSomething = GetRaycastResult(out Entity hitEntity, out RaycastHit hit);
             HitEntity = HitSomething ? hitEntity : Entity.Null;
             CursorWorldPos = HitSomething ? hit.m_HitPosition : float3.zero;
             HoveredNode = HitSomething && EntityManager.HasComponent<Node>(hitEntity) ? hitEntity : Entity.Null;
+            if (HitSomething) _lastHitHeight = CursorWorldPos.y;
+            else if (Underground && TryGetPlaceBesideTunnels(out float3 place))
+            {
+                HitSomething = true;
+                CursorWorldPos = place;
+            }
             UpdateRightClick();
 
             OnToolUpdate();
             HandleInput();
             return OnPreviewUpdate(inputDeps);
+        }
+
+        /// <summary>The cursor in the underground view where there is no tunnel. On the surface the
+        /// terrain is hit there; here it is the level of the last hit, so that what follows the
+        /// cursor, such as a line being drawn, goes on at the depth of the tunnels.</summary>
+        private bool TryGetPlaceBesideTunnels(out float3 place)
+        {
+            place = float3.zero;
+            var camera = UnityEngine.Camera.main;
+            if (camera == null || !InputManager.instance.controlOverWorld) return false;
+            Line3.Segment ray = ToolRaycastSystem.CalculateRaycastLine(camera);
+            if (!MathUtils.Intersect(ray.y, _lastHitHeight, out float t)) return false;
+            place = MathUtils.Position(ray, t);
+            return true;
         }
 
         private void HandleInput()

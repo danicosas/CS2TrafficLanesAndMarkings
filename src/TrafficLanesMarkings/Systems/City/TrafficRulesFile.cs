@@ -12,6 +12,7 @@ using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
+using TrafficLanesMarkings.Systems.Signals;
 using TrafficLanesMarkings.Utilities;
 
 namespace TrafficLanesMarkings.Systems.City
@@ -27,6 +28,7 @@ namespace TrafficLanesMarkings.Systems.City
         Speed,
         Parking,
         Vehicles,
+        TrainSignal,
     }
 
     /// <summary>One rule of the file. Which fields count depends on the kind; nodes and edges
@@ -40,6 +42,7 @@ namespace TrafficLanesMarkings.Systems.City
         public int lane;
         public int lane2;
         public int value;
+        public int value2;
         public float speed;
         public uint signature;
         public uint signature2;
@@ -68,20 +71,26 @@ namespace TrafficLanesMarkings.Systems.City
     ///   N id x y z                              a junction
     ///   E id ax ay az bx by bz mx my mz NAME    a road: start, end, middle, road type
     ///   lights node 0|1                         traffic lights removed | added
-    ///   connector node edge lane sig edge lane sig
+    ///   connector node edge lane sig edge lane sig [2]    2 = for tracks, since version 2
     ///   arrow node edge lane directions sig
     ///   sign node edge type
     ///   rule node edge flags
     ///   crossing node edge 1|2                  crossing added | removed
     ///   speed edge lane metresPerSecond sig     lane -1 = the whole road
     ///   parking edge sides
-    ///   vehicles edge lane kinds sig
+    ///   vehicles edge lane kinds sig [kinds]    banned kinds | discouraged kinds, since version 2
+    ///   private edge                            a private street, since version 3
+    ///   hold node edge lane sig                 a track whose trains are held at its signal
     /// The numbers behind directions, type, flags, sides and kinds are TLM's own saved enums.
     /// </summary>
     internal sealed class TrafficRules
     {
-        public const int kFileVersion = 1;
-        private const string kHeader = "TLM traffic rules";
+        public const int kFileVersion = 3;
+        // Written while there is no private street, and while no vehicles are discouraged and no
+        // tracks are connected either, so earlier versions of the mod read the file.
+        private const int kSecondVersion = 2;
+        private const int kFirstVersion = 1;
+        internal const string kHeader = "TLM traffic rules";
 
         public string city = "";
         public readonly List<float3> nodes = new List<float3>();
@@ -89,6 +98,10 @@ namespace TrafficLanesMarkings.Systems.City
         public readonly List<RuleRecord> rules = new List<RuleRecord>();
         /// <summary>Lines of a kind this version does not know; they count as skipped.</summary>
         public int unknownLines;
+
+        // The junctions and roads added by NodeId and EdgeId; -1 for one that cannot be named.
+        private readonly Dictionary<Entity, int> _nodeIds = new Dictionary<Entity, int>();
+        private readonly Dictionary<Entity, int> _edgeIds = new Dictionary<Entity, int>();
 
         /// <summary>The mod's own folder under the game's user data path, which is where the
         /// game writes its own exports (EnvPath.kUserDataPath).</summary>
@@ -126,8 +139,23 @@ namespace TrafficLanesMarkings.Systems.City
         {
             var text = new StringBuilder();
             text.Append(kHeader).Append('\n');
-            text.Append("version ").Append(kFileVersion).Append('\n');
+            bool isNew = rules.Exists(rule => (rule.kind == RuleKind.Vehicles && rule.value2 != 0) || (rule.kind == RuleKind.Connector && rule.value != 0));
+            bool hasPrivate = rules.Exists(IsPrivateStreet);
+            text.Append("version ").Append(hasPrivate ? kFileVersion : isNew ? kSecondVersion : kFirstVersion).Append('\n');
             text.Append("city ").Append(city.Replace('\n', ' ').Replace('\r', ' ')).Append('\n');
+            AppendRecords(text);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, text.ToString(), new UTF8Encoding(false));
+        }
+
+        /// <summary>A vehicle restriction about the whole road, which is a private
+        /// street.</summary>
+        internal static bool IsPrivateStreet(RuleRecord rule) => rule.kind == RuleKind.Vehicles && rule.lane == VehicleRestriction.kWholeRoad;
+
+        /// <summary>The junctions and roads: the N and E lines. The parts of a city file that
+        /// name places start with them (LightProgramFileKind, JunctionShapeFileKind).</summary>
+        internal void AppendPlaces(StringBuilder text)
+        {
             for (int i = 0; i < nodes.Count; i++)
                 Add(text.Append("N ").Append(i), nodes[i]).Append('\n');
             for (int i = 0; i < edges.Count; i++)
@@ -138,6 +166,13 @@ namespace TrafficLanesMarkings.Systems.City
                 Add(text, edges[i].middle);
                 text.Append(' ').Append(edges[i].prefab).Append('\n');
             }
+        }
+
+        /// <summary>Everything after the header lines of a file: what a city file holds for each
+        /// kind of rule (TrafficRuleFileKind).</summary>
+        internal void AppendRecords(StringBuilder text)
+        {
+            AppendPlaces(text);
             for (int i = 0; i < rules.Count; i++)
             {
                 RuleRecord r = rules[i];
@@ -149,6 +184,7 @@ namespace TrafficLanesMarkings.Systems.City
                     case RuleKind.Connector:
                         text.Append("connector ").Append(r.node).Append(' ').Append(r.edge).Append(' ').Append(r.lane).Append(' ').Append(r.signature)
                             .Append(' ').Append(r.edge2).Append(' ').Append(r.lane2).Append(' ').Append(r.signature2);
+                        if (r.value != 0) text.Append(' ').Append(r.value);
                         break;
                     case RuleKind.Arrow:
                         text.Append("arrow ").Append(r.node).Append(' ').Append(r.edge).Append(' ').Append(r.lane).Append(' ').Append(r.value).Append(' ').Append(r.signature);
@@ -162,20 +198,25 @@ namespace TrafficLanesMarkings.Systems.City
                     case RuleKind.Crossing:
                         text.Append("crossing ").Append(r.node).Append(' ').Append(r.edge).Append(' ').Append(r.value);
                         break;
+                    case RuleKind.TrainSignal:
+                        text.Append("hold ").Append(r.node).Append(' ').Append(r.edge).Append(' ').Append(r.lane).Append(' ').Append(r.signature);
+                        break;
                     case RuleKind.Speed:
                         text.Append("speed ").Append(r.edge).Append(' ').Append(r.lane).Append(' ').Append(F(r.speed)).Append(' ').Append(r.signature);
                         break;
                     case RuleKind.Parking:
                         text.Append("parking ").Append(r.edge).Append(' ').Append(r.value);
                         break;
+                    case RuleKind.Vehicles when IsPrivateStreet(r):
+                        text.Append("private ").Append(r.edge);
+                        break;
                     case RuleKind.Vehicles:
                         text.Append("vehicles ").Append(r.edge).Append(' ').Append(r.lane).Append(' ').Append(r.value).Append(' ').Append(r.signature);
+                        if (r.value2 != 0) text.Append(' ').Append(r.value2);
                         break;
                 }
                 text.Append('\n');
             }
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllText(path, text.ToString(), new UTF8Encoding(false));
         }
 
         private static int I(string token) => int.Parse(token, NumberStyles.Integer, CultureInfo.InvariantCulture);
@@ -187,8 +228,9 @@ namespace TrafficLanesMarkings.Systems.City
         internal static float3 P3(string[] t, int at) => new float3(P(t[at]), P(t[at + 1]), P(t[at + 2]));
 
         /// <summary>A road as the file names it: the positions of its two ends, the middle of
-        /// its curve and the name of its road type. False for one that cannot be named (it is
-        /// being removed, or is not a whole road).</summary>
+        /// its curve and the name of its road type. The curve is the one without the values of
+        /// Junction Shape, which another city does not have on its road yet. False for one that
+        /// cannot be named (it is being removed, or is not a whole road).</summary>
         internal static bool TryDescribe(EntityManager em, PrefabSystem prefabs, Entity entity, out EdgeRecord record)
         {
             record = default;
@@ -200,7 +242,7 @@ namespace TrafficLanesMarkings.Systems.City
             {
                 start = em.GetComponentData<Node>(ends.m_Start).m_Position,
                 end = em.GetComponentData<Node>(ends.m_End).m_Position,
-                middle = MathUtils.Position(em.GetComponentData<Curve>(entity).m_Bezier, 0.5f),
+                middle = MathUtils.Position(JunctionShapeUtils.Read(em, entity).road, 0.5f),
                 prefab = prefabs.GetPrefabName(em.GetComponentData<PrefabRef>(entity).m_Prefab),
             };
             return true;
@@ -236,33 +278,43 @@ namespace TrafficLanesMarkings.Systems.City
             return data;
         }
 
-        private void ReadLine(string line)
+        /// <summary>Reads an N or E line (<see cref="AppendPlaces"/>); false for any
+        /// other.</summary>
+        internal bool TryReadPlace(string line)
         {
-            if (line.StartsWith("city "))
-            {
-                city = line.Substring(5);
-                return;
-            }
             if (line.StartsWith("E "))
             {
                 // The road type's name comes last and may have spaces in it.
                 string[] e = line.Split(new[] { ' ' }, 12);
                 if (I(e[1]) != edges.Count) throw new FormatException();
                 edges.Add(new EdgeRecord { start = P3(e, 2), end = P3(e, 5), middle = P3(e, 8), prefab = e[11] });
+                return true;
+            }
+            if (!line.StartsWith("N ")) return false;
+            string[] n = line.Split(' ');
+            if (I(n[1]) != nodes.Count) throw new FormatException();
+            nodes.Add(P3(n, 2));
+            return true;
+        }
+
+        /// <summary>Reads one line after the version line, trimmed. Throws FormatException,
+        /// OverflowException or IndexOutOfRangeException for one that cannot be read.</summary>
+        internal void ReadLine(string line)
+        {
+            if (line.StartsWith("city "))
+            {
+                city = line.Substring(5);
                 return;
             }
+            if (TryReadPlace(line)) return;
             string[] t = line.Split(' ');
             switch (t[0])
             {
-                case "N":
-                    if (I(t[1]) != nodes.Count) throw new FormatException();
-                    nodes.Add(P3(t, 2));
-                    break;
                 case "lights":
                     rules.Add(new RuleRecord { kind = RuleKind.Lights, node = I(t[1]), edge = -1, edge2 = -1, value = I(t[2]) });
                     break;
                 case "connector":
-                    rules.Add(new RuleRecord { kind = RuleKind.Connector, node = I(t[1]), edge = I(t[2]), lane = I(t[3]), signature = U(t[4]), edge2 = I(t[5]), lane2 = I(t[6]), signature2 = U(t[7]) });
+                    rules.Add(new RuleRecord { kind = RuleKind.Connector, node = I(t[1]), edge = I(t[2]), lane = I(t[3]), signature = U(t[4]), edge2 = I(t[5]), lane2 = I(t[6]), signature2 = U(t[7]), value = t.Length > 8 ? I(t[8]) : 0 });
                     break;
                 case "arrow":
                     rules.Add(new RuleRecord { kind = RuleKind.Arrow, node = I(t[1]), edge = I(t[2]), edge2 = -1, lane = I(t[3]), value = I(t[4]), signature = U(t[5]) });
@@ -276,6 +328,9 @@ namespace TrafficLanesMarkings.Systems.City
                 case "crossing":
                     rules.Add(new RuleRecord { kind = RuleKind.Crossing, node = I(t[1]), edge = I(t[2]), edge2 = -1, value = I(t[3]) });
                     break;
+                case "hold":
+                    rules.Add(new RuleRecord { kind = RuleKind.TrainSignal, node = I(t[1]), edge = I(t[2]), edge2 = -1, lane = I(t[3]), signature = U(t[4]) });
+                    break;
                 case "speed":
                     rules.Add(new RuleRecord { kind = RuleKind.Speed, node = -1, edge = I(t[1]), edge2 = -1, lane = I(t[2]), speed = P(t[3]), signature = U(t[4]) });
                     break;
@@ -283,7 +338,10 @@ namespace TrafficLanesMarkings.Systems.City
                     rules.Add(new RuleRecord { kind = RuleKind.Parking, node = -1, edge = I(t[1]), edge2 = -1, value = I(t[2]) });
                     break;
                 case "vehicles":
-                    rules.Add(new RuleRecord { kind = RuleKind.Vehicles, node = -1, edge = I(t[1]), edge2 = -1, lane = I(t[2]), value = I(t[3]), signature = U(t[4]) });
+                    rules.Add(new RuleRecord { kind = RuleKind.Vehicles, node = -1, edge = I(t[1]), edge2 = -1, lane = I(t[2]), value = I(t[3]), signature = U(t[4]), value2 = t.Length > 5 ? I(t[5]) : 0 });
+                    break;
+                case "private":
+                    rules.Add(new RuleRecord { kind = RuleKind.Vehicles, node = -1, edge = I(t[1]), edge2 = -1, lane = VehicleRestriction.kWholeRoad });
                     break;
                 default:
                     unknownLines++;
@@ -291,52 +349,93 @@ namespace TrafficLanesMarkings.Systems.City
             }
         }
 
+        /// <summary>The index of a junction in <see cref="nodes"/>, added if it is not there
+        /// yet; -1 for what is no junction.</summary>
+        internal int NodeId(EntityManager em, Entity entity)
+        {
+            if (_nodeIds.TryGetValue(entity, out int id)) return id;
+            id = -1;
+            if (em.Exists(entity) && em.HasComponent<Node>(entity))
+            {
+                id = nodes.Count;
+                nodes.Add(em.GetComponentData<Node>(entity).m_Position);
+            }
+            _nodeIds.Add(entity, id);
+            return id;
+        }
+
+        /// <summary>The index of a road in <see cref="edges"/>, added if it is not there yet;
+        /// -1 for one that cannot be named (<see cref="TryDescribe"/>).</summary>
+        internal int EdgeId(EntityManager em, PrefabSystem prefabs, Entity entity)
+        {
+            if (_edgeIds.TryGetValue(entity, out int id)) return id;
+            id = -1;
+            if (TryDescribe(em, prefabs, entity, out EdgeRecord record))
+            {
+                id = edges.Count;
+                edges.Add(record);
+            }
+            _edgeIds.Add(entity, id);
+            return id;
+        }
+
+        /// <summary>The rules of some kinds only, in the same order, with the junctions and
+        /// roads they are about.</summary>
+        internal TrafficRules Select(ICollection<RuleKind> kinds)
+        {
+            var part = new TrafficRules { city = city };
+            var nodeIds = new Dictionary<int, int>();
+            var edgeIds = new Dictionary<int, int>();
+
+            int Move<T>(int id, List<T> from, List<T> to, Dictionary<int, int> ids)
+            {
+                if (id < 0 || id >= from.Count) return -1;
+                if (ids.TryGetValue(id, out int moved)) return moved;
+                moved = to.Count;
+                to.Add(from[id]);
+                ids.Add(id, moved);
+                return moved;
+            }
+
+            for (int i = 0; i < rules.Count; i++)
+            {
+                RuleRecord rule = rules[i];
+                if (!kinds.Contains(rule.kind)) continue;
+                rule.node = Move(rule.node, nodes, part.nodes, nodeIds);
+                rule.edge = Move(rule.edge, edges, part.edges, edgeIds);
+                rule.edge2 = Move(rule.edge2, edges, part.edges, edgeIds);
+                part.rules.Add(rule);
+            }
+            return part;
+        }
+
         /// <summary>Gathers the city's rules. <paramref name="worldNodes"/> and
-        /// <paramref name="worldEdges"/> are the nodes and edges that may carry any.</summary>
-        public static TrafficRules Collect(EntityManager em, PrefabSystem prefabs, bool leftHandTraffic, string city, NativeArray<Entity> worldNodes, NativeArray<Entity> worldEdges)
+        /// <paramref name="worldEdges"/> are the nodes and edges that may carry any.
+        /// <paramref name="wholeCity"/>: for a file that holds the policies and the light programs
+        /// too. The lights that the "automatically add traffic lights" policy took away are left to
+        /// the policy, and a junction with a program has its lights written even where the game
+        /// gives it some by itself: on import the policy is there before the program is, and would
+        /// take them away.</summary>
+        public static TrafficRules Collect(EntityManager em, PrefabSystem prefabs, bool leftHandTraffic, string city, NativeArray<Entity> worldNodes, NativeArray<Entity> worldEdges, bool wholeCity = false)
         {
             var data = new TrafficRules { city = city ?? "" };
-            var nodeIds = new Dictionary<Entity, int>();
-            var edgeIds = new Dictionary<Entity, int>();
             var approaches = new List<Approach>();
 
-            int NodeId(Entity entity)
-            {
-                if (nodeIds.TryGetValue(entity, out int id)) return id;
-                id = -1;
-                if (em.Exists(entity) && em.HasComponent<Node>(entity))
-                {
-                    id = data.nodes.Count;
-                    data.nodes.Add(em.GetComponentData<Node>(entity).m_Position);
-                }
-                nodeIds.Add(entity, id);
-                return id;
-            }
-
-            int EdgeId(Entity entity)
-            {
-                if (edgeIds.TryGetValue(entity, out int id)) return id;
-                id = -1;
-                if (TryDescribe(em, prefabs, entity, out EdgeRecord record))
-                {
-                    id = data.edges.Count;
-                    data.edges.Add(record);
-                }
-                edgeIds.Add(entity, id);
-                return id;
-            }
+            int NodeId(Entity entity) => data.NodeId(em, entity);
+            int EdgeId(Entity entity) => data.EdgeId(em, prefabs, entity);
 
             for (int n = 0; n < worldNodes.Length; n++)
             {
                 Entity node = worldNodes[n];
-                if (em.HasComponent<Upgraded>(node))
-                {
-                    var general = em.GetComponentData<Upgraded>(node).m_Flags.m_General;
-                    if ((general & CompositionFlags.General.TrafficLights) != 0)
-                        data.rules.Add(new RuleRecord { kind = RuleKind.Lights, node = NodeId(node), edge = -1, edge2 = -1, value = 1 });
-                    else if ((general & CompositionFlags.General.RemoveTrafficLights) != 0)
-                        data.rules.Add(new RuleRecord { kind = RuleKind.Lights, node = NodeId(node), edge = -1, edge2 = -1, value = 0 });
-                }
+                // The game deletes a flag that only repeats what it would do anyway; the choice
+                // is then in TLM's own record alone.
+                TrafficLightChoiceKind choice = TrafficLightUtils.GetChoice(em, node);
+                var general = em.HasComponent<Upgraded>(node) ? em.GetComponentData<Upgraded>(node).m_Flags.m_General : 0;
+                bool forProgram = wholeCity && TrafficLightProgramUtils.HasProgram(em, node) && TrafficLightProgramUtils.CanHaveProgram(em, node);
+                if ((general & CompositionFlags.General.TrafficLights) != 0 || choice == TrafficLightChoiceKind.PlayerOn || forProgram)
+                    data.rules.Add(new RuleRecord { kind = RuleKind.Lights, node = NodeId(node), edge = -1, edge2 = -1, value = 1 });
+                else if (((general & CompositionFlags.General.RemoveTrafficLights) != 0 && (!wholeCity || choice != TrafficLightChoiceKind.PolicyOff)) || choice == TrafficLightChoiceKind.PlayerOff)
+                    data.rules.Add(new RuleRecord { kind = RuleKind.Lights, node = NodeId(node), edge = -1, edge2 = -1, value = 0 });
                 if (em.HasBuffer<LaneConnector>(node))
                 {
                     var connectors = em.GetBuffer<LaneConnector>(node, isReadOnly: true);
@@ -350,6 +449,7 @@ namespace TrafficLanesMarkings.Systems.City
                             kind = RuleKind.Connector, node = NodeId(node),
                             edge = source, lane = c.sourceLane, signature = c.sourceSignature,
                             edge2 = target, lane2 = c.targetLane, signature2 = c.targetSignature,
+                            value = c.kind == ConnectorKinds.Track ? (int)c.kind : 0,
                         });
                     }
                 }
@@ -378,9 +478,22 @@ namespace TrafficLanesMarkings.Systems.City
                     var junctionRules = em.GetBuffer<JunctionRule>(node, isReadOnly: true);
                     for (int i = 0; i < junctionRules.Length; i++)
                     {
+                        // What a node type set goes with the type (JunctionShapeFileKind).
+                        JunctionRuleFlags own = JunctionRuleUtils.OwnOf(em, node, junctionRules[i].flags);
+                        if (own == JunctionRuleFlags.None) continue;
                         int edge = EdgeId(junctionRules[i].edge);
                         if (edge < 0) continue;
-                        data.rules.Add(new RuleRecord { kind = RuleKind.Junction, node = NodeId(node), edge = edge, edge2 = -1, value = (int)junctionRules[i].flags });
+                        data.rules.Add(new RuleRecord { kind = RuleKind.Junction, node = NodeId(node), edge = edge, edge2 = -1, value = (int)own });
+                    }
+                }
+                if (em.HasBuffer<TrainSignalHold>(node))
+                {
+                    var holds = em.GetBuffer<TrainSignalHold>(node, isReadOnly: true);
+                    for (int i = 0; i < holds.Length; i++)
+                    {
+                        int edge = EdgeId(holds[i].edge);
+                        if (edge < 0) continue;
+                        data.rules.Add(new RuleRecord { kind = RuleKind.TrainSignal, node = NodeId(node), edge = edge, edge2 = -1, lane = holds[i].lane, signature = holds[i].signature });
                     }
                 }
             }
@@ -393,6 +506,7 @@ namespace TrafficLanesMarkings.Systems.City
                 bool hasRestrictions = em.HasBuffer<VehicleRestriction>(edge);
                 approaches.Clear();
                 CrosswalkUtils.CollectOverrides(em, edge, leftHandTraffic, approaches);
+                approaches.RemoveAll(approach => JunctionTypeUtils.DecidesCrossing(em, approach.node, out _));
                 if (!hasLimits && !hasBan && !hasRestrictions && approaches.Count == 0) continue;
                 int id = EdgeId(edge);
                 if (id < 0) continue;
@@ -418,7 +532,7 @@ namespace TrafficLanesMarkings.Systems.City
                 {
                     var restrictions = em.GetBuffer<VehicleRestriction>(edge, isReadOnly: true);
                     for (int i = 0; i < restrictions.Length; i++)
-                        data.rules.Add(new RuleRecord { kind = RuleKind.Vehicles, node = -1, edge = id, edge2 = -1, lane = restrictions[i].lane, value = (int)restrictions[i].banned, signature = restrictions[i].signature });
+                        data.rules.Add(new RuleRecord { kind = RuleKind.Vehicles, node = -1, edge = id, edge2 = -1, lane = restrictions[i].lane, value = (int)restrictions[i].banned, value2 = (int)restrictions[i].discouraged, signature = restrictions[i].signature });
                 }
             }
             return data;
@@ -430,7 +544,9 @@ namespace TrafficLanesMarkings.Systems.City
     /// junction and road of the file is looked up by position; then <see cref="Apply"/> writes
     /// one rule at a time through the tools' own utilities, so each is checked and stored
     /// exactly as if the player had set it. A rule whose junction, road or lane layout is not
-    /// found is skipped.
+    /// found is skipped. Rules already there stay beside those of the file, or, when the importer
+    /// is told to replace, go with the first of the same kind that is written to their junction or
+    /// road; where the file has none that fits, nothing goes.
     /// </summary>
     internal sealed class TrafficRulesImporter
     {
@@ -441,21 +557,26 @@ namespace TrafficLanesMarkings.Systems.City
         private readonly EntityManager _em;
         private readonly TrafficRules _data;
         private readonly bool _leftHandTraffic;
+        private readonly bool _replace;
+        // The junctions and roads whose rules of a kind have been taken away already.
+        private readonly HashSet<(RuleKind, Entity)> _replaced = new HashSet<(RuleKind, Entity)>();
         private readonly Entity[] _nodes;
         private readonly Entity[] _edges;
         private readonly List<LaneEnd> _ends = new List<LaneEnd>();
         private readonly List<ParkingSide> _parkingScratch = new List<ParkingSide>();
         private Entity _endsNode;
+        private bool _endsTracks;
         private bool _endsUsable;
 
         public int MatchedNodes { get; private set; }
         public int MatchedEdges { get; private set; }
 
-        public TrafficRulesImporter(EntityManager em, PrefabSystem prefabs, bool leftHandTraffic, TrafficRules data, NativeArray<Entity> worldNodes)
+        public TrafficRulesImporter(EntityManager em, PrefabSystem prefabs, bool leftHandTraffic, TrafficRules data, NativeArray<Entity> worldNodes, bool replace = false)
         {
             _em = em;
             _data = data;
             _leftHandTraffic = leftHandTraffic;
+            _replace = replace;
             _nodes = new Entity[data.nodes.Count];
             _edges = new Entity[data.edges.Count];
 
@@ -542,7 +663,10 @@ namespace TrafficLanesMarkings.Systems.City
                 // Start and end in the file's order: lane indices follow the edge's direction.
                 Edge ends = _em.GetComponentData<Edge>(edge);
                 if (ends.m_Start != start || ends.m_End != end) continue;
-                if (math.distance(MathUtils.Position(_em.GetComponentData<Curve>(edge).m_Bezier, 0.5f), record.middle) > kMiddleToleranceM) continue;
+                // A file names the road without the values of Junction Shape; one written before
+                // it did names it as it is.
+                if (math.distance(MathUtils.Position(JunctionShapeUtils.Read(_em, edge).road, 0.5f), record.middle) > kMiddleToleranceM
+                    && math.distance(MathUtils.Position(_em.GetComponentData<Curve>(edge).m_Bezier, 0.5f), record.middle) > kMiddleToleranceM) continue;
 
                 Entity prefab = _em.GetComponentData<PrefabRef>(edge).m_Prefab;
                 if (!names.TryGetValue(prefab, out string name))
@@ -570,18 +694,29 @@ namespace TrafficLanesMarkings.Systems.City
         /// <summary>The road found for the file's road of this index, or Null.</summary>
         public Entity EdgeOf(int index) => index >= 0 && index < _edges.Length && _em.Exists(_edges[index]) ? _edges[index] : Entity.Null;
 
+        /// <summary>Whether the junction and the roads of a rule are in this city. Its lanes can
+        /// still be others.</summary>
+        public bool IsMatched(int ruleIndex)
+        {
+            RuleRecord rule = _data.rules[ruleIndex];
+            return (rule.node < 0 || NodeOf(rule.node) != Entity.Null)
+                && (rule.edge < 0 || EdgeOf(rule.edge) != Entity.Null)
+                && (rule.edge2 < 0 || EdgeOf(rule.edge2) != Entity.Null);
+        }
+
         private bool Meets(Entity node, Entity edge)
         {
             Edge ends = _em.GetComponentData<Edge>(edge);
             return ends.m_Start == node || ends.m_End == node;
         }
 
-        private bool CollectEnds(Entity node)
+        private bool CollectEnds(Entity node, bool tracks = false)
         {
-            if (node != _endsNode)
+            if (node != _endsNode || tracks != _endsTracks)
             {
                 _endsNode = node;
-                _endsUsable = LaneConnectorUtils.CollectLaneEnds(_em, node, _ends);
+                _endsTracks = tracks;
+                _endsUsable = LaneConnectorUtils.CollectLaneEnds(_em, node, _ends, tracks);
             }
             return _endsUsable;
         }
@@ -593,6 +728,19 @@ namespace TrafficLanesMarkings.Systems.City
                 if (_ends[i].isSource == isSource && _ends[i].edge == edge && _ends[i].laneIndex == lane) return i;
             }
             return -1;
+        }
+
+        /// <summary>Whether the rules of a kind on a junction or road have to go now: this import
+        /// replaces, and the first of them is about to be written there.</summary>
+        private bool MustClear(RuleKind kind, Entity place) => _replace && _replaced.Add((kind, place));
+
+        // Restrictions and crossings are one kind to the player (CityFileKinds), so the first of
+        // either replaces both.
+        private void ClearRestrictions(Entity node)
+        {
+            if (!MustClear(RuleKind.Junction, node)) return;
+            JunctionRuleUtils.Reset(_em, node);
+            CrosswalkUtils.Reset(_em, node, _leftHandTraffic);
         }
 
         /// <summary>Writes one rule. False when it was skipped.</summary>
@@ -609,8 +757,15 @@ namespace TrafficLanesMarkings.Systems.City
                     bool want = rule.value != 0;
                     switch (TrafficLightUtils.GetState(_em, node))
                     {
-                        case JunctionLightState.On: return want || TrafficLightUtils.SetLights(_em, node, false);
-                        case JunctionLightState.Off: return !want || TrafficLightUtils.SetLights(_em, node, true);
+                        case JunctionLightState.On when !want: return TrafficLightUtils.SetLights(_em, node, false);
+                        case JunctionLightState.Off when want:
+                            return TrafficLightUtils.SetLights(_em, node, true, keepSigns: CitySettingsSystem.IsSet(PolicyId.PrioritySignsAtLights));
+                        case JunctionLightState.On:
+                        case JunctionLightState.Off:
+                            // As it is already; that it was chosen still has to be known, so that it
+                            // stays when a road there is upgraded later.
+                            TrafficLightUtils.SetChoice(_em, node, want ? TrafficLightChoiceKind.PlayerOn : TrafficLightChoiceKind.PlayerOff);
+                            return true;
                     }
                     return false;
                 }
@@ -618,16 +773,19 @@ namespace TrafficLanesMarkings.Systems.City
                 {
                     Entity target = EdgeOf(rule.edge2);
                     if (node == Entity.Null || edge == Entity.Null || target == Entity.Null) return false;
-                    if (LaneConnectorUtils.Signature(_em, edge) != rule.signature || LaneConnectorUtils.Signature(_em, target) != rule.signature2) return false;
-                    if (!CollectEnds(node)) return false;
+                    bool tracks = rule.value == (int)ConnectorKinds.Track;
+                    if (!tracks && rule.value != 0) return false;
+                    ConnectorKinds kind = tracks ? ConnectorKinds.Track : ConnectorKinds.Road;
+                    if (LaneConnectorUtils.Signature(_em, edge, kind) != rule.signature || LaneConnectorUtils.Signature(_em, target, kind) != rule.signature2) return false;
+                    if (!CollectEnds(node, tracks)) return false;
                     int from = FindEnd(edge, rule.lane, isSource: true);
                     int to = FindEnd(target, rule.lane2, isSource: false);
                     if (from < 0 || to < 0) return false;
                     LaneEnd source = _ends[from];
                     LaneEnd destination = _ends[to];
-                    if ((source.roadTypes & destination.roadTypes) == 0) return false;
-                    if (!LaneConnectorUtils.IsConnected(_em, node, source, destination))
-                        LaneConnectorUtils.Toggle(_em, node, source, destination);
+                    if (tracks ? !TrackConnectorUtils.CanLead(_em, _ends, source, destination) : (source.roadTypes & destination.roadTypes) == 0) return false;
+                    if (MustClear(rule.kind, node)) LaneConnectorUtils.Reset(_em, node);
+                    LaneConnectorUtils.Connect(_em, node, source, destination, kind);
                     return true;
                 }
                 case RuleKind.Arrow:
@@ -637,6 +795,7 @@ namespace TrafficLanesMarkings.Systems.City
                     if (LaneConnectorUtils.Signature(_em, edge) != rule.signature || !CollectEnds(node)) return false;
                     int from = FindEnd(edge, rule.lane, isSource: true);
                     if (from < 0) return false;
+                    if (MustClear(rule.kind, node)) LaneArrowUtils.Reset(_em, node);
                     LaneArrowUtils.Set(_em, node, _ends[from], directions);
                     return true;
                 }
@@ -646,14 +805,18 @@ namespace TrafficLanesMarkings.Systems.City
                     if (rule.value < (int)PrioritySignType.Priority || rule.value > (int)PrioritySignType.Stop) return false;
                     SignNodeState state = PrioritySignUtils.GetState(_em, node);
                     if (state == SignNodeState.NotEligible || state == SignNodeState.Roundabout) return false;
+                    if (MustClear(rule.kind, node)) PrioritySignUtils.Reset(_em, node);
                     PrioritySignUtils.Set(_em, node, edge, (PrioritySignType)rule.value);
                     return true;
                 }
                 case RuleKind.Junction:
                 {
-                    JunctionRuleFlags flags = (JunctionRuleFlags)rule.value & (JunctionRuleFlags.Lanes | JunctionRuleFlags.TurnOnRed);
+                    JunctionRuleFlags flags = (JunctionRuleFlags)rule.value & (JunctionRuleFlags.Lanes | JunctionRuleFlags.TurnOnRed
+                        | JunctionRuleFlags.NoLaneChange | JunctionRuleFlags.NoTurnOnRedNear | JunctionRuleFlags.NoTurnOnRedFar
+                        | JunctionRuleFlags.EnterBlocked);
                     if (node == Entity.Null || edge == Entity.Null || flags == JunctionRuleFlags.None || !Meets(node, edge)) return false;
                     if (LaneConnectorUtils.GetState(_em, node) != ConnectorNodeState.Usable) return false;
+                    ClearRestrictions(node);
                     JunctionRuleUtils.Set(_em, node, edge, flags);
                     return true;
                 }
@@ -661,7 +824,16 @@ namespace TrafficLanesMarkings.Systems.City
                 {
                     if (node == Entity.Null || edge == Entity.Null) return false;
                     bool added = rule.value == 1;
-                    switch (CrosswalkUtils.GetState(_em, node, edge, _leftHandTraffic))
+                    CrossingState state = CrosswalkUtils.GetState(_em, node, edge, _leftHandTraffic);
+                    if (_replace)
+                    {
+                        if (state == CrossingState.NotApplicable) return false;
+                        ClearRestrictions(node);
+                        // The state is what the game built before the reset, so it cannot tell what
+                        // is still to be done.
+                        return CrosswalkUtils.Set(_em, node, edge, added, _leftHandTraffic);
+                    }
+                    switch (state)
                     {
                         // Nothing to do where the game now builds what the rule asked for.
                         case CrossingState.DefaultOn: return added || CrosswalkUtils.Toggle(_em, node, edge, _leftHandTraffic);
@@ -671,15 +843,29 @@ namespace TrafficLanesMarkings.Systems.City
                     }
                     return false;
                 }
+                case RuleKind.TrainSignal:
+                {
+                    if (node == Entity.Null || edge == Entity.Null) return false;
+                    if (LaneConnectorUtils.Signature(_em, edge, ConnectorKinds.Track) != rule.signature || !CollectEnds(node, tracks: true)) return false;
+                    int from = FindEnd(edge, rule.lane, isSource: true);
+                    if (from < 0 || !TrainCrossing.IsTrain(_ends[from].trackTypes)) return false;
+                    if (!_em.World.GetOrCreateSystemManaged<TrainSignalSystem>().CanHold(node, edge, (byte)rule.lane)) return false;
+                    if (MustClear(rule.kind, node)) TrainSignalUtils.Reset(_em, node);
+                    TrainSignalUtils.SetHeld(_em, node, edge, (byte)rule.lane, true);
+                    return true;
+                }
                 case RuleKind.Speed:
                 {
                     if (edge == Entity.Null || !SpeedLimitUtils.IsEligible(_em, edge) || !(rule.speed > 0f)) return false;
                     if (rule.lane == SpeedLimit.kWholeRoad)
                     {
+                        // Clears the lanes' limits itself; those of the file come after it.
+                        MustClear(rule.kind, edge);
                         SpeedLimitUtils.SetEdge(_em, edge, rule.speed);
                         return true;
                     }
                     if (rule.lane < 0 || LaneConnectorUtils.Signature(_em, edge) != rule.signature) return false;
+                    if (MustClear(rule.kind, edge)) SpeedLimitUtils.SetEdge(_em, edge, null);
                     SpeedLimitUtils.SetLane(_em, edge, rule.lane, rule.speed);
                     return true;
                 }
@@ -689,19 +875,33 @@ namespace TrafficLanesMarkings.Systems.City
                     if (edge == Entity.Null || want == RoadSides.None) return false;
                     if ((want & RoadSides.Left) != 0) ParkingRestrictionUtils.Set(_em, edge, RoadSides.Left, true, _parkingScratch);
                     if ((want & RoadSides.Right) != 0) ParkingRestrictionUtils.Set(_em, edge, RoadSides.Right, true, _parkingScratch);
-                    return (ParkingRestrictionUtils.Get(_em, edge) & want) == want;
+                    if ((ParkingRestrictionUtils.Get(_em, edge) & want) != want) return false;
+                    // A road has one record for both sides.
+                    if (_replace && want != RoadSides.Both) ParkingRestrictionUtils.Set(_em, edge, RoadSides.Both & ~want, false, _parkingScratch);
+                    return true;
+                }
+                case RuleKind.Vehicles when TrafficRules.IsPrivateStreet(rule):
+                {
+                    if (edge == Entity.Null || !VehicleRestrictionUtils.CanBePrivate(_em, edge)) return false;
+                    if (MustClear(rule.kind, edge)) VehicleRestrictionUtils.Clear(_em, edge);
+                    VehicleRestrictionUtils.SetPrivate(_em, edge, true);
+                    return true;
                 }
                 case RuleKind.Vehicles:
                 {
-                    VehicleKinds want = (VehicleKinds)rule.value & VehicleKinds.All;
-                    if (edge == Entity.Null || want == VehicleKinds.None || rule.lane < 0) return false;
-                    if (LaneConnectorUtils.Signature(_em, edge) != rule.signature) return false;
+                    VehicleKinds banned = (VehicleKinds)rule.value & VehicleKinds.All;
+                    VehicleKinds discouraged = (VehicleKinds)rule.value2 & VehicleKinds.Discourageable & ~banned;
+                    if (edge == Entity.Null || (banned | discouraged) == VehicleKinds.None || rule.lane < 0) return false;
+                    if (!SpeedLimitUtils.IsEligible(_em, edge) || LaneConnectorUtils.Signature(_em, edge) != rule.signature) return false;
+                    if (MustClear(rule.kind, edge)) VehicleRestrictionUtils.Clear(_em, edge);
                     for (int i = 0; i < VehicleRestrictionUtils.Kinds.Length; i++)
                     {
                         VehicleKinds kind = VehicleRestrictionUtils.Kinds[i];
-                        if ((want & kind) != 0) VehicleRestrictionUtils.Set(_em, edge, rule.lane, kind, true);
+                        if ((banned & kind) != 0) VehicleRestrictionUtils.Set(_em, edge, rule.lane, kind, VehicleAccess.Banned);
+                        else if ((discouraged & kind) != 0) VehicleRestrictionUtils.Set(_em, edge, rule.lane, kind, VehicleAccess.Discouraged);
                     }
-                    return (VehicleRestrictionUtils.Get(_em, edge, rule.lane) & want) == want;
+                    VehicleRestriction result = VehicleRestrictionUtils.Get(_em, edge, rule.lane);
+                    return (result.banned & banned) == banned && (result.discouraged & discouraged) == discouraged;
                 }
             }
             return false;

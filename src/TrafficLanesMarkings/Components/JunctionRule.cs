@@ -6,7 +6,7 @@ namespace TrafficLanesMarkings.Components
 {
     /// <summary>Saved in <see cref="JunctionRule.flags"/>; append only.</summary>
     [Flags]
-    public enum JunctionRuleFlags : byte
+    public enum JunctionRuleFlags : ushort
     {
         None = 0,
         /// <summary>A U-turn where the game built none.</summary>
@@ -24,9 +24,14 @@ namespace TrafficLanesMarkings.Components
         NoLaneChange = 32,
         NoTurnOnRedNear = 64,
         NoTurnOnRedFar = 128,
+        /// <summary>Traffic may drive on into the junction also when there is no room behind it
+        /// (EnterBlockedSystem); without it the game has it wait.</summary>
+        EnterBlocked = 256,
 
+        /// <summary>The two a node type can decide about (Utilities.JunctionTypeUtils).</summary>
+        UTurn = AllowUTurn | BanUTurn,
         /// <summary>The rules that change which lanes the junction gets.</summary>
-        Lanes = AllowUTurn | BanUTurn | LaneChange,
+        Lanes = UTurn | LaneChange,
         TurnOnRed = TurnOnRedNear | TurnOnRedFar,
     }
 
@@ -34,7 +39,7 @@ namespace TrafficLanesMarkings.Components
     /// The Junction Restrictions the game's own road flags cannot express, for one road where
     /// it enters a junction; a buffer of these sits on the junction's node. The lane rules are
     /// applied by CustomLaneSystem.Connectors.cs (TlmApplyRules), turn on red by
-    /// TurnOnRedSystem. Pedestrian crossings are not here: they are road-upgrade flags.
+    /// TurnOnRedSystem, entering a blocked junction by EnterBlockedSystem. Pedestrian crossings are not here: they are road-upgrade flags.
     /// </summary>
     [InternalBufferCapacity(0)]
     public struct JunctionRule : IBufferElementData, ISerializable
@@ -42,20 +47,27 @@ namespace TrafficLanesMarkings.Components
         public Entity edge;
         public JunctionRuleFlags flags;
 
-        private const int kVersion = 1;
+        // 2: the flags take two bytes.
+        private const int kVersion = 2;
 
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
             writer.Write(kVersion);
             writer.Write(edge);
-            writer.Write((byte)flags);
+            writer.Write((ushort)flags);
         }
 
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
         {
-            reader.Read(out int _);
+            reader.Read(out int version);
             reader.Read(out edge);
-            reader.Read(out byte value);
+            if (version < 2)
+            {
+                reader.Read(out byte one);
+                flags = (JunctionRuleFlags)one;
+                return;
+            }
+            reader.Read(out ushort value);
             flags = (JunctionRuleFlags)value;
         }
     }

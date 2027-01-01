@@ -400,7 +400,12 @@ namespace TrafficLanesMarkings.Systems.Topology
             else
                 EntityManager.AddComponentData(node, new MarkingAreaTopologyState { combinedHash = newHash });
 
-            EntityManager.MarkUpdated(node);
+            // An island closes lanes, or opens them again: the junction needs all that a lane
+            // connector asks for.
+            bool closesLanes = EntityManager.HasBuffer<IslandClosure>(node);
+            for (int i = 0; i < areaCount && !closesLanes; i++) closesLanes = areasSnap[i].IsIsland;
+            if (closesLanes && EntityManager.HasBuffer<ConnectedEdge>(node)) TrafficLightUtils.MarkJunctionUpdated(EntityManager, node);
+            else EntityManager.MarkUpdated(node);
 
             // Delete every fill spawned for this node; emission respawns them next tick. Its diff
             // matches only by key and prefab, so a fill whose key still matches would keep stale
@@ -440,9 +445,15 @@ namespace TrafficLanesMarkings.Systems.Topology
             }
         }
 
+        /// <summary>The outline a fill gets with these dots; null when a corner cannot be found.
+        /// For the tool's preview while a dot is dragged.</summary>
+        public static List<float3> ResolveOutline(MarkingArea area, DynamicBuffer<MarkingAreaVertex> vertices,
+                                                  List<MarkingEndpoint> endpoints, List<MarkingCornerAnchor> corners, MarkingLine[] lines)
+            => ResolveOuterRing(area, vertices.AsNativeArray(), endpoints, corners, lines);
+
         /// <summary>Builds the outer ring of one area exactly as drawn. Each edge is either a
-        /// straight chord between its anchors or the sampled part of the marking line both
-        /// anchors lie on, using the same sampling as the tool's preview
+        /// straight chord between its anchors, the sampled part of the marking line both
+        /// anchors lie on or the bend of the road between them, using the same sampling as the tool's preview
         /// (<see cref="SampleCurvedEdge"/>), so the fill matches the preview point for point.
         /// No minimum width is enforced: <see cref="MarkingAreaTriangulationSystem"/> handles
         /// knife-edge corners and sub-metre islands that vanilla triangulation would drop.
@@ -468,22 +479,57 @@ namespace TrafficLanesMarkings.Systems.Topology
 
             // Each anchor, followed by the simplified interior points of a curved edge.
             var ring = new List<float3>(n * 4);
+            var ringCorners = new List<int>(n);
             for (int v = 0; v < n; v++)
             {
+                ringCorners.Add(ring.Count);
                 ring.Add(anchors[v]);
                 if (avs[v].edgeToNext == AreaEdgeKind.LineBezier
                     && TryFindSharedLine(avs[v], avs[(v + 1) % n], endpoints, lines, out _, out var bez, out float tFrom, out float tTo))
                 {
                     SampleCurvedEdge(bez, tFrom, tTo, ring);
                 }
+                else if (avs[v].edgeToNext == AreaEdgeKind.Arc && TryFindArc(avs[v], avs[(v + 1) % n], endpoints, out var arc))
+                {
+                    SampleCurvedEdge(arc, 0f, 1f, ring);
+                }
             }
 
             // Merge consecutive points closer than 5 cm (coincident anchors, tiny edges).
             for (int i = ring.Count - 1; i > 0; i--)
-                if (DistSqXZ(ring[i], ring[i - 1]) < 0.0025f) ring.RemoveAt(i);
+                if (DistSqXZ(ring[i], ring[i - 1]) < 0.0025f) MergePoint(ring, ringCorners, i, i - 1);
             if (ring.Count > 1 && DistSqXZ(ring[0], ring[ring.Count - 1]) < 0.0025f)
-                ring.RemoveAt(ring.Count - 1);
-            return ring;
+                MergePoint(ring, ringCorners, ring.Count - 1, 0);
+            return ad.fillKind == MarkingFillKind.Island ? IslandGeometry.RoundCorners(ring, ringCorners, ad.cornerRadiusM) : ring;
+        }
+
+        /// <summary>Takes a point out of the ring that is the same place as another one; if it is a
+        /// corner, the other one is it from then on.</summary>
+        private static void MergePoint(List<float3> ring, List<int> ringCorners, int point, int same)
+        {
+            ring.RemoveAt(point);
+            int corner = ringCorners.IndexOf(point);
+            if (corner >= 0)
+            {
+                if (ringCorners.Contains(same)) ringCorners.RemoveAt(corner);
+                else ringCorners[corner] = same;
+            }
+            for (int i = 0; i < ringCorners.Count; i++)
+                if (ringCorners[i] > point) ringCorners[i]--;
+        }
+
+        /// <summary>The curve of an <see cref="AreaEdgeKind.Arc"/> edge.</summary>
+        private static bool TryFindArc(MarkingAreaVertex from, MarkingAreaVertex to, List<MarkingEndpoint> endpoints, out Bezier4x3 bez)
+        {
+            bez = default;
+            if (from.kind != AreaAnchorKind.LaneEndpoint || to.kind != AreaAnchorKind.LaneEndpoint) return false;
+            int a = MarkingEndpointExtractor.ResolveEndpointIndex(endpoints, from);
+            int b = MarkingEndpointExtractor.ResolveEndpointIndex(endpoints, to);
+            if (a < 0 || b < 0) return false;
+            var src = endpoints[a];
+            var dst = endpoints[b];
+            bez = MarkingCurveBuilder.Build(src.position, src.tangent, dst.position, dst.tangent, MarkingCurveBuilder.AdaptivePullFactor(src, dst));
+            return true;
         }
 
         private static bool TryFindSharedLine(MarkingAreaVertex from, MarkingAreaVertex to,
@@ -651,6 +697,10 @@ namespace TrafficLanesMarkings.Systems.Topology
                 h.Add(a.visible);
                 h.Add(a.firstVertex);
                 h.Add(a.vertexCount);
+                // Its outline is rounded, and lanes depend on it.
+                if (a.fillKind != MarkingFillKind.Island) continue;
+                h.Add((uint)a.fillKind);
+                h.Add(a.cornerRadiusM);
             }
             for (int i = 0; i < verts.Length; i++)
             {

@@ -9,7 +9,8 @@
 // Each <Tooltip> is the owner of the tooltip it puts up, and only the owner can hide it or
 // swap its text. A <Tooltip> also hides its tooltip when it unmounts, because a target that
 // is removed under the pointer (a delete button that removes its own row) gets no mouse
-// leave.
+// leave. For the same reason it hides its tooltip when the target moves away under a pointer
+// that stays still (a panel that scrolls, a popover in the world while the camera moves).
 //
 // cohtml notes: the tooltip needs `display: block` (the default is flex, which wraps lines
 // badly); measurement after render uses setTimeout(0) rather than requestAnimationFrame; no
@@ -19,7 +20,6 @@
 
 import {
   createContext,
-  CSSProperties,
   ReactNode,
   useCallback,
   useContext,
@@ -29,10 +29,16 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { styled } from "../styles/styled";
+import { textSize } from "../styles/mixins";
 import { tokens as T } from "../styles/tokens";
 
 const OFFSET = 6;
 const EDGE_PADDING = 8;
+// How often, in ms, a target with the pointer on it is checked for having moved, and from
+// how many pixels it counts.
+const MOVE_CHECK_MS = 100;
+const MOVE_TOLERANCE = 1;
 
 export type TooltipPosition = "bottom" | "top";
 
@@ -68,27 +74,26 @@ const noTooltip: TooltipContextValue = { show: () => {}, hide: () => {} };
 
 const useTooltip = (): TooltipContextValue => useContext(TooltipContext) ?? noTooltip;
 
-const tooltipBaseStyle: CSSProperties = {
-  position: "fixed",
-  display: "block",
-  fontSize: "11rem",
-  color: T.colorTextPrimary,
-  // Solid, no blur: tooltips often sit over the panel itself, where a glass surface smears
-  // the controls underneath.
-  background: T.colorSurfaceSolid,
-  border: `1rem solid ${T.colorBorderMid}`,
-  borderRadius: T.radiusSm,
-  padding: "5rem 8rem",
-  margin: 0,
-  textAlign: "left",
-  zIndex: 9999999,
-  maxWidth: "220rem",
-  whiteSpace: "normal",
-  wordWrap: "break-word",
-  lineHeight: 1.35,
-  pointerEvents: "none",
-  boxShadow: T.shadowSm,
-};
+// The game's own mouse tooltip, which is solid: tooltips often sit over the panel itself, where a
+// glass surface smears the controls underneath.
+const TooltipBox = styled.div`
+  position: fixed;
+  display: block;
+  font-size: ${T.fontSizeSm};
+  color: ${T.colorTextPrimary};
+  background-color: ${T.colorTooltipBg};
+  filter: ${T.tooltipFilter};
+  border-radius: ${T.radiusMd};
+  padding: 5rem 8rem;
+  margin: 0;
+  text-align: left;
+  z-index: 9999999;
+  max-width: ${textSize(280)};
+  white-space: normal;
+  word-wrap: break-word;
+  line-height: ${T.lineHeightBase};
+  pointer-events: none;
+`;
 
 export const TooltipProvider = ({ children }: { children: ReactNode }) => {
   const [state, setState] = useState<TooltipState>({
@@ -162,17 +167,12 @@ export const TooltipProvider = ({ children }: { children: ReactNode }) => {
       {children}
       {state.content &&
         createPortal(
-          <div
+          <TooltipBox
             ref={measureRef}
-            style={{
-              ...tooltipBaseStyle,
-              left: state.left,
-              top: state.top,
-              opacity: state.visible ? 1 : 0,
-            }}
+            style={{ left: state.left, top: state.top, opacity: state.visible ? 1 : 0 }}
           >
             {state.content}
-          </div>,
+          </TooltipBox>,
           document.body,
         )}
     </TooltipContext.Provider>
@@ -197,6 +197,31 @@ export const Tooltip = ({
   const owner = useRef<TooltipOwner>({}).current;
   // The pointer is on the target: between its mouse enter and its mouse leave.
   const hovered = useRef(false);
+  // Where the target was when its tooltip came up; null when the next check has to look.
+  const anchor = useRef<{ left: number; top: number } | null>(null);
+  const moveCheck = useRef<number | undefined>(undefined);
+
+  const stopMoveCheck = useCallback(() => {
+    window.clearInterval(moveCheck.current);
+    moveCheck.current = undefined;
+  }, []);
+
+  const startMoveCheck = (rect: DOMRect) => {
+    stopMoveCheck();
+    anchor.current = { left: rect.left, top: rect.top };
+    moveCheck.current = window.setInterval(() => {
+      if (!ref.current) return;
+      const { left, top } = ref.current.getBoundingClientRect();
+      const from = anchor.current;
+      if (!from) {
+        anchor.current = { left, top };
+        return;
+      }
+      if (Math.abs(left - from.left) <= MOVE_TOLERANCE && Math.abs(top - from.top) <= MOVE_TOLERANCE) return;
+      stopMoveCheck();
+      hide(owner);
+    }, MOVE_CHECK_MS);
+  };
 
   // The text can change while the pointer rests on the target (a two-click button after
   // its first click): show the new one. Text only: an element is a new object on every
@@ -204,12 +229,20 @@ export const Tooltip = ({
   useEffect(() => {
     if (!hovered.current || !ref.current) return;
     if (typeof content === "object" && content !== null) return;
+    // The new text can change the target's own width, which is no move.
+    anchor.current = null;
     show(owner, content, ref.current.getBoundingClientRect(), position, true);
   }, [content, position, show, owner]);
 
   // A target removed while the pointer is on it gets no mouse leave. Layout effect, so the
   // tooltip goes in the same frame as the target.
-  useLayoutEffect(() => () => hide(owner), [hide, owner]);
+  useLayoutEffect(
+    () => () => {
+      stopMoveCheck();
+      hide(owner);
+    },
+    [hide, owner, stopMoveCheck],
+  );
 
   return (
     <span
@@ -217,10 +250,14 @@ export const Tooltip = ({
       style={{ display: "flex" }}
       onMouseEnter={() => {
         hovered.current = true;
-        if (ref.current) show(owner, content, ref.current.getBoundingClientRect(), position);
+        if (!ref.current) return;
+        const rect = ref.current.getBoundingClientRect();
+        show(owner, content, rect, position);
+        startMoveCheck(rect);
       }}
       onMouseLeave={() => {
         hovered.current = false;
+        stopMoveCheck();
         hide(owner);
       }}
     >

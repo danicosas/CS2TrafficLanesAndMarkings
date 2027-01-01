@@ -1,13 +1,10 @@
 import {
   ChangeEvent,
-  CSSProperties,
   Fragment,
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
-  useEffect,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   useTimedLights,
   useTimedLightsLayout,
@@ -20,6 +17,7 @@ import {
   cmdTlMoveStep,
   cmdTlRenameStep,
   cmdTlSetStepTimes,
+  cmdTlSetCrossingsAuto,
   cmdTlSetRunning,
   cmdTlSetTest,
   cmdTlSkip,
@@ -39,40 +37,25 @@ import {
   PRESET_SPLIT,
   PRESET_OPPOSITE,
 } from "../hooks/useTrafficLights";
-import { useToolHint, TIMED_TRAFFIC_LIGHTS_TOOL_KEY } from "../hooks/useToolbar";
+import { useWindowPlace } from "../hooks/useWindowDrag";
+import { TIMED_TRAFFIC_LIGHTS_TOOL_KEY } from "../hooks/useToolbar";
 import { useKeyedConfirm } from "../hooks/useConfirm";
-import { TooltipProvider, Tooltip } from "../components/Tooltip";
+import { Tooltip } from "../components/Tooltip";
 import { useT } from "../i18n";
-import { Box, BoxHeader, BoxTitle } from "./toolbox.styles";
-import { MESSAGES } from "./toolbar";
-import {
-  TlBody,
-  TlNote,
-  TlSection,
-  TlRow,
-  TlStatus,
-  TlMeasure,
-  TlConfirm,
-  TlMessage,
-  TlBtn,
-  StepRow,
-  StepName,
-  StepTime,
-  StepLabel,
-  StepSpacer,
-  SmallBtn,
-} from "./traffic-lights-panel.styles";
+import { ToolMessage } from "./tool-message";
+import { StepChange, changeText } from "./traffic-light-step-change";
+import { TransitLights } from "./traffic-light-transit";
+import { ButtonRow, ConfirmLine, GroupBtn, IconBtn, Note, SectionTitle } from "../components/controls";
+import { Window, WindowBody } from "../components/Window";
+import { Measure, Status, StepLabel, StepName, StepRow, StepSpacer, StepTime } from "./traffic-lights-panel.styles";
 
 type Translate = ReturnType<typeof useT>;
 
 // Where the window opens, in UI pixels: right of the tool box's default spot. A drag moves
 // it, and the place is saved in the mod settings (GetTimedLightsLayout).
 const DEFAULT_POS = { x: 290, y: 110 };
-const KEEP_ON_SCREEN = 40;
 // Steps a program can have (TrafficLightProgram.kMaxSteps).
 const MAX_STEPS = 16;
-
-const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 
 const stepTitle = (t: Translate, step: TimedStepVM | undefined, index: number) =>
   step && step.name ? step.name : t("timedLights.step", { n: index + 1 });
@@ -123,7 +106,7 @@ const NameInput = ({ value, placeholder, onCommit }: { value: string; placeholde
   );
 };
 
-const Status = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
+const StatusLines = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
   const seconds = Math.floor(vm.elapsed);
   let status: string;
   if (vm.currentStep < 0 || vm.phase !== 0) {
@@ -141,15 +124,19 @@ const Status = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
   const adaptive = step !== undefined && step.max > step.min;
   return (
     <>
-      <TlStatus $running={vm.running || vm.test}>
+      <Status $running={vm.running || vm.test}>
         {mode} · {status}
-      </TlStatus>
+      </Status>
       {(vm.running || vm.test) && (
-        <TlMeasure $ending={adaptive && vm.wait > vm.flow && vm.elapsed >= (step?.min ?? 0)}>
+        <Measure $ending={vm.ending}>
           {adaptive
-            ? t("timedLights.measure", { wait: Math.round(vm.wait), flow: Math.round(vm.flow) })
+            ? t("timedLights.measure", {
+                wait: Math.round(vm.wait),
+                flow: Math.round(vm.flow),
+                change: t(changeText(step?.change ?? 0)),
+              })
             : t("timedLights.measure.fixed", { wait: Math.round(vm.wait), flow: Math.round(vm.flow) })}
-        </TlMeasure>
+        </Measure>
       )}
     </>
   );
@@ -161,11 +148,11 @@ const Steps = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
   const full = vm.steps.length >= MAX_STEPS;
   return (
     <>
-      <TlSection>{t("timedLights.steps")}</TlSection>
+      <SectionTitle>{t("timedLights.steps")}</SectionTitle>
       {vm.steps.map((step, index) => (
         <Fragment key={index}>
         <StepRow
-          $editing={index === vm.editStep}
+          $active={index === vm.editStep}
           $shown={index === shown && (vm.running || vm.test)}
           onClick={() => cmdTlSelectStep(index)}
         >
@@ -184,7 +171,7 @@ const Steps = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
           <SecondsInput value={step.max} onCommit={(v) => cmdTlSetStepTimes(index, Math.min(step.min, v), v)} />
           <StepSpacer />
           <Tooltip content={t("timedLights.moveUp")}>
-            <SmallBtn
+            <IconBtn
               onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
                 e.stopPropagation();
                 // The rows change places: a remove that waits would name another step.
@@ -193,10 +180,10 @@ const Steps = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
               }}
             >
               ▲
-            </SmallBtn>
+            </IconBtn>
           </Tooltip>
           <Tooltip content={t("timedLights.moveDown")}>
-            <SmallBtn
+            <IconBtn
               onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
                 e.stopPropagation();
                 confirm.disarm();
@@ -204,11 +191,11 @@ const Steps = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
               }}
             >
               ▼
-            </SmallBtn>
+            </IconBtn>
           </Tooltip>
           {vm.steps.length > 1 && (
             <Tooltip content={t(confirm.armed === index ? "timedLights.removeStep.confirm" : "timedLights.removeStep")}>
-              <SmallBtn
+              <IconBtn
                 $armed={confirm.armed === index}
                 onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
                   e.stopPropagation();
@@ -216,19 +203,20 @@ const Steps = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
                 }}
               >
                 ×
-              </SmallBtn>
+              </IconBtn>
             </Tooltip>
           )}
         </StepRow>
         {/* Under its row, so the button stays where the second click will land. */}
         {confirm.armed === index && (
-          <TlConfirm>{t("timedLights.removeStep.confirmLine", { step: stepTitle(t, step, index) })}</TlConfirm>
+          <ConfirmLine>{t("timedLights.removeStep.confirmLine", { step: stepTitle(t, step, index) })}</ConfirmLine>
         )}
+        {index === vm.editStep && <StepChange step={step} index={index} />}
         </Fragment>
       ))}
-      <TlRow>
+      <ButtonRow>
         <Tooltip content={t("timedLights.addStep.tooltip")}>
-          <TlBtn
+          <GroupBtn
             $disabled={full}
             onClick={() => {
               if (full) return;
@@ -237,10 +225,10 @@ const Steps = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
             }}
           >
             {t("timedLights.addStep")}
-          </TlBtn>
+          </GroupBtn>
         </Tooltip>
         <Tooltip content={t("timedLights.addScramble.tooltip")}>
-          <TlBtn
+          <GroupBtn
             $disabled={full}
             onClick={() => {
               if (full) return;
@@ -249,113 +237,141 @@ const Steps = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
             }}
           >
             {t("timedLights.addScramble")}
-          </TlBtn>
+          </GroupBtn>
         </Tooltip>
-      </TlRow>
-      <TlNote>
+      </ButtonRow>
+      <Note>
         {t(vm.follow ? "timedLights.followHint" : "timedLights.editHint", {
           step: stepTitle(t, vm.steps[vm.editStep], vm.editStep),
         })}
-      </TlNote>
+      </Note>
     </>
   );
 };
 
 const Presets = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => (
-  <TlRow>
+  <ButtonRow>
     <Tooltip content={t("timedLights.preset.opposite.tooltip")}>
-      <TlBtn $disabled={vm.inGroup} onClick={() => cmdTlCreate(PRESET_OPPOSITE)}>
+      <GroupBtn $disabled={vm.inGroup} onClick={() => cmdTlCreate(PRESET_OPPOSITE)}>
         {t("timedLights.preset.opposite")}
-      </TlBtn>
+      </GroupBtn>
     </Tooltip>
     <Tooltip content={t("timedLights.preset.split.tooltip")}>
-      <TlBtn $disabled={vm.inGroup} onClick={() => cmdTlCreate(PRESET_SPLIT)}>
+      <GroupBtn $disabled={vm.inGroup} onClick={() => cmdTlCreate(PRESET_SPLIT)}>
         {t("timedLights.preset.split")}
-      </TlBtn>
+      </GroupBtn>
     </Tooltip>
     <Tooltip content={t("timedLights.preset.empty.tooltip")}>
-      <TlBtn $disabled={vm.inGroup} onClick={() => cmdTlCreate(PRESET_EMPTY)}>
+      <GroupBtn $disabled={vm.inGroup} onClick={() => cmdTlCreate(PRESET_EMPTY)}>
         {t("timedLights.preset.empty")}
-      </TlBtn>
+      </GroupBtn>
     </Tooltip>
-  </TlRow>
+  </ButtonRow>
 );
 
 const Program = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
   return (
     <>
-      <Status vm={vm} t={t} />
-      <TlRow>
-        <TlBtn $active={vm.running} onClick={() => cmdTlSetRunning(!vm.running)}>
+      <StatusLines vm={vm} t={t} />
+      <ButtonRow>
+        <GroupBtn $active={vm.running} onClick={() => cmdTlSetRunning(!vm.running)}>
           {t(vm.running ? "timedLights.stop" : "timedLights.start")}
-        </TlBtn>
+        </GroupBtn>
         <Tooltip content={t("timedLights.test.tooltip")}>
-          <TlBtn $active={vm.test} $disabled={vm.running} onClick={() => !vm.running && cmdTlSetTest(!vm.test)}>
+          <GroupBtn $active={vm.test} $disabled={vm.running} onClick={() => !vm.running && cmdTlSetTest(!vm.test)}>
             {t("timedLights.test")}
-          </TlBtn>
+          </GroupBtn>
         </Tooltip>
         <Tooltip content={t("timedLights.skip.tooltip")}>
-          <TlBtn $disabled={!vm.running && !vm.test} onClick={() => cmdTlSkip()}>
+          <GroupBtn $disabled={!vm.running && !vm.test} onClick={() => cmdTlSkip()}>
             {t("timedLights.skip")}
-          </TlBtn>
+          </GroupBtn>
         </Tooltip>
         <Tooltip content={t("timedLights.follow.tooltip")}>
-          <TlBtn
+          <GroupBtn
             $active={vm.follow}
             $disabled={!vm.running && !vm.test}
             onClick={() => (vm.running || vm.test) && cmdTlSetFollow(!vm.follow)}
           >
             {t("timedLights.follow")}
-          </TlBtn>
+          </GroupBtn>
         </Tooltip>
-      </TlRow>
+      </ButtonRow>
       <Steps vm={vm} t={t} />
 
-      <TlSection>{t("timedLights.group")}</TlSection>
-      <TlNote>
+      {vm.crossings && (
+        <>
+          <SectionTitle>{t("timedLights.crossings")}</SectionTitle>
+          <Note>{t("timedLights.crossings.note")}</Note>
+          <ButtonRow>
+            <Tooltip content={t("timedLights.crossings.auto.tooltip")}>
+              <GroupBtn
+                $active={vm.crossingsAuto}
+                $disabled={vm.crossingsAuto}
+                onClick={() => !vm.crossingsAuto && cmdTlSetCrossingsAuto()}
+              >
+                {t("timedLights.crossings.auto")}
+              </GroupBtn>
+            </Tooltip>
+          </ButtonRow>
+        </>
+      )}
+
+      <TransitLights vm={vm} />
+
+      <SectionTitle>{t("timedLights.posts")}</SectionTitle>
+      <Note>
+        {vm.turnRoads > 0
+          ? t("timedLights.posts.turns", { n: vm.turnRoads, added: vm.addedLights })
+          : t("timedLights.posts.same")}
+      </Note>
+      {vm.turnRoads > 0 && vm.turnsShare && <Note>{t("timedLights.posts.share")}</Note>}
+
+      <SectionTitle>{t("timedLights.group")}</SectionTitle>
+      <Note>
         {vm.inGroup ? t("timedLights.group.size", { n: vm.groupSize }) : t("timedLights.group.none")}
-      </TlNote>
-      <TlRow>
+      </Note>
+      <ButtonRow>
         <Tooltip content={t("timedLights.group.add.tooltip")}>
-          <TlBtn $active={vm.groupMode} onClick={() => cmdTlSetGroupMode(!vm.groupMode)}>
+          <GroupBtn $active={vm.groupMode} onClick={() => cmdTlSetGroupMode(!vm.groupMode)}>
             {t("timedLights.group.add")}
-          </TlBtn>
+          </GroupBtn>
         </Tooltip>
         {vm.inGroup && (
           <Tooltip content={t("timedLights.group.leave.tooltip")}>
-            <TlBtn onClick={() => cmdTlLeaveGroup()}>{t("timedLights.group.leave")}</TlBtn>
+            <GroupBtn onClick={() => cmdTlLeaveGroup()}>{t("timedLights.group.leave")}</GroupBtn>
           </Tooltip>
         )}
-      </TlRow>
+      </ButtonRow>
 
-      <TlSection>{t("timedLights.program")}</TlSection>
-      <TlRow>
+      <SectionTitle>{t("timedLights.program")}</SectionTitle>
+      <ButtonRow>
         <Tooltip content={t("timedLights.copy.tooltip")}>
-          <TlBtn onClick={() => cmdTlCopy()}>{t("timedLights.copy")}</TlBtn>
+          <GroupBtn onClick={() => cmdTlCopy()}>{t("timedLights.copy")}</GroupBtn>
         </Tooltip>
         <Tooltip content={t("timedLights.paste.tooltip")}>
-          <TlBtn $disabled={!vm.canPaste} onClick={() => vm.canPaste && cmdTlPaste()}>
+          <GroupBtn $disabled={!vm.canPaste} onClick={() => vm.canPaste && cmdTlPaste()}>
             {t("timedLights.paste")}
-          </TlBtn>
+          </GroupBtn>
         </Tooltip>
         <Tooltip content={t("timedLights.rotate.tooltip")}>
-          <TlBtn onClick={() => cmdTlRotate(-1)}>⟲</TlBtn>
+          <GroupBtn onClick={() => cmdTlRotate(-1)}>⟲</GroupBtn>
         </Tooltip>
         <Tooltip content={t("timedLights.rotate.tooltip")}>
-          <TlBtn onClick={() => cmdTlRotate(1)}>⟳</TlBtn>
+          <GroupBtn onClick={() => cmdTlRotate(1)}>⟳</GroupBtn>
         </Tooltip>
         {/* The two presses are counted in C# (TimedTrafficLightToolSystem.RemoveProgram), so
             the reset key and this button share them. */}
         <Tooltip content={t(vm.removeArmed ? "timedLights.remove.confirm" : "timedLights.remove.tooltip")}>
-          <TlBtn $armed={vm.removeArmed} onClick={() => cmdTlRemove()}>
+          <GroupBtn $armed={vm.removeArmed} onClick={() => cmdTlRemove()}>
             {t("timedLights.remove")}
-          </TlBtn>
+          </GroupBtn>
         </Tooltip>
-      </TlRow>
-      {vm.removeArmed && <TlConfirm>{t("timedLights.remove.confirmLine")}</TlConfirm>}
+      </ButtonRow>
+      {vm.removeArmed && <ConfirmLine>{t("timedLights.remove.confirmLine")}</ConfirmLine>}
       {!vm.inGroup && (
         <>
-          <TlNote>{t("timedLights.preset.replace")}</TlNote>
+          <Note>{t("timedLights.preset.replace")}</Note>
           <Presets vm={vm} t={t} />
         </>
       )}
@@ -369,79 +385,35 @@ const Program = ({ vm, t }: { vm: TimedLightsVM; t: Translate }) => {
 export const TrafficLightsPanel = () => {
   const t = useT();
   const vm = useTimedLights();
-  const hint = useToolHint();
-  const saved = useTimedLightsLayout();
-  const [live, setLive] = useState<{ x: number; y: number } | null>(null);
-  const [drag, setDrag] = useState<{ startX: number; startY: number; x: number; y: number } | null>(null);
-  const pos = live ?? (saved.x >= 0 && saved.y >= 0 ? { x: saved.x, y: saved.y } : DEFAULT_POS);
-
-  useEffect(() => {
-    if (!drag) return;
-    let last: { x: number; y: number } | null = null;
-    const onMove = (e: MouseEvent) => {
-      e.preventDefault();
-      last = {
-        x: clamp(drag.x + e.clientX - drag.startX, 0, window.innerWidth - KEEP_ON_SCREEN),
-        y: clamp(drag.y + e.clientY - drag.startY, 0, window.innerHeight - KEEP_ON_SCREEN),
-      };
-      setLive(last);
-    };
-    const onUp = (e: MouseEvent) => {
-      e.preventDefault();
-      setDrag(null);
-      if (last) cmdSetTimedLightsLayout(last.x, last.y);
-    };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
-    return () => {
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
-    };
-  }, [drag]);
+  const { ref, style, startDrag } = useWindowPlace(useTimedLightsLayout(), DEFAULT_POS, cmdSetTimedLightsLayout);
 
   if (!vm.active) return null;
 
-  const startDrag = (e: ReactMouseEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDrag({ startX: e.clientX, startY: e.clientY, x: pos.x, y: pos.y });
-  };
-
-  const style: CSSProperties = {
-    left: clamp(pos.x, 0, window.innerWidth - KEEP_ON_SCREEN),
-    top: clamp(pos.y, 0, window.innerHeight - KEEP_ON_SCREEN),
-    minWidth: 0,
-    minHeight: 0,
-  };
-
-  // The tool's message, shown here too: the tool box, which shows it, may be closed.
-  const message = hint.tool === TIMED_TRAFFIC_LIGHTS_TOOL_KEY && hint.message ? MESSAGES[hint.message] : undefined;
-
   let body;
   if (!vm.selected) {
-    body = <TlNote>{t("timedLights.select")}</TlNote>;
+    body = <Note>{t("timedLights.select")}</Note>;
   } else if (vm.state === "manual") {
     body = (
       <>
-        <TlNote>{t("timedLights.manual")}</TlNote>
-        <TlRow>
-          <TlBtn onClick={() => cmdTlConvert()}>{t("timedLights.convert")}</TlBtn>
-        </TlRow>
+        <Note>{t("timedLights.manual")}</Note>
+        <ButtonRow>
+          <GroupBtn onClick={() => cmdTlConvert()}>{t("timedLights.convert")}</GroupBtn>
+        </ButtonRow>
       </>
     );
   } else if (vm.state === "none") {
     body = (
       <>
-        <TlNote>{t("timedLights.none")}</TlNote>
+        <Note>{t("timedLights.none")}</Note>
         <Presets vm={vm} t={t} />
         {vm.hasClipboard && (
-          <TlRow>
+          <ButtonRow>
             <Tooltip content={t("timedLights.paste.tooltip")}>
-              <TlBtn $disabled={!vm.canPaste} onClick={() => vm.canPaste && cmdTlPaste()}>
+              <GroupBtn $disabled={!vm.canPaste} onClick={() => vm.canPaste && cmdTlPaste()}>
                 {t("timedLights.paste")}
-              </TlBtn>
+              </GroupBtn>
             </Tooltip>
-          </TlRow>
+          </ButtonRow>
         )}
       </>
     );
@@ -449,18 +421,14 @@ export const TrafficLightsPanel = () => {
     body = <Program vm={vm} t={t} />;
   }
 
-  return createPortal(
-    <TooltipProvider>
-      <Box style={style}>
-        <BoxHeader onMouseDown={startDrag}>
-          <BoxTitle>{t("timedLights.title")}</BoxTitle>
-        </BoxHeader>
-        <TlBody>
-          {body}
-          {message && <TlMessage>{t(message)}</TlMessage>}
-        </TlBody>
-      </Box>
-    </TooltipProvider>,
-    document.body,
+  return (
+    <Window ref={ref} style={style} title={t("timedLights.title")} onDrag={startDrag}>
+      <WindowBody width={420} maxHeight="620rem">
+        {vm.selected && vm.trains && <Note>{t("timedLights.trains")}</Note>}
+        {vm.selected && vm.trainsUnlit && <Note>{t("timedLights.trainsUnlit")}</Note>}
+        {body}
+        <ToolMessage tool={TIMED_TRAFFIC_LIGHTS_TOOL_KEY} />
+      </WindowBody>
+    </Window>
   );
 };

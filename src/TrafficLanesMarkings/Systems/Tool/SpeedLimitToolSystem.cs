@@ -72,7 +72,6 @@ namespace TrafficLanesMarkings.Systems.Tool
         public override string ToolKey => kToolKey;
         public override string ToggleActionName => TLMSetting.ToggleSpeedLimitTool;
         public override string HintKey => _typeMode ? kHintType : (EffectiveLaneMode ? kHintLane : kHint);
-        protected override bool SupportsUnderground => true;
 
         private struct Item
         {
@@ -552,7 +551,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             float now = UnityEngine.Time.realtimeSinceStartup;
             bool fast = _fastRefreshFrames > 0;
             if (fast) _fastRefreshFrames--;
-            bool underground = IsActive && Underground;
+            bool underground = IsUndergroundShown;
             bool moved = math.distancesq(cameraPosition, _summaryCenter) > kRefreshCameraMove * kRefreshCameraMove;
             bool changed = level != _summaryLevel || underground != _summaryUnderground || RoadTypeSpeedSystem.Version != _summaryTypeVersion;
             if (!fast && !moved && !changed && now < _nextSummaryTime) return;

@@ -14,7 +14,8 @@ using TrafficLanesMarkings.Utilities;
 namespace TrafficLanesMarkings.Systems.Lanes
 {
     /// <summary>
-    /// Keeps a "no traffic lights" where the game would forget it.
+    /// Keeps a "no traffic lights" where the game would forget it, and the lights of a junction
+    /// with a manual setting or a timed program where something took them away.
     ///
     /// The game decides about a junction's lights in CompositionSelectSystem.GetNodeFlags
     /// (Modification3): lights are on by default when a road there prefers them and the
@@ -28,18 +29,25 @@ namespace TrafficLanesMarkings.Systems.Lanes
     ///     no road-upgrade flag about lights on the node and no record of the player's.
     ///     Such a node is marked PolicyOff, so that switching the policy on again can give
     ///     exactly these junctions back to the game.
+    /// A junction whose program is protected (TrafficLightUtils.IsProtected) is asked for lights instead (KeepLights),
+    /// whatever the game's road tools, a road upgrade or another mod did: the game then builds
+    /// it with lights in this same frame, and the program goes on. Where the junction can no
+    /// longer have lights the game drops the flag, and TrafficLightProgramValidationSystem the
+    /// program.
     /// Whether the junction would have had lights is still the game's decision: it deletes
     /// the flag again where it would not, and the PolicyOff mark is then taken off on this
     /// system's next update. Level crossings and moveable bridges are not touched; the game
     /// ignores the flag there anyway.
     ///
     /// Tool previews (Temp) are left alone, so a preview can show lights that the built
-    /// junction will not have. With the policy on and no record anywhere, nothing runs.
+    /// junction will not have, or none where they stay. With the policy on and no record or
+    /// program anywhere, nothing runs.
     /// </summary>
     public partial class TrafficLightChoiceSystem : GameSystemBase
     {
         private EntityQuery _updatedEdgeQuery;
         private EntityQuery _choiceQuery;
+        private EntityQuery _programQuery;
         // Nodes given the flag for the policy in the last update that did anything.
         private readonly List<Entity> _written = new List<Entity>();
         private readonly HashSet<Entity> _seen = new HashSet<Entity>();
@@ -53,6 +61,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
                 None = new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() },
             });
             _choiceQuery = GetEntityQuery(ComponentType.ReadOnly<TrafficLightChoice>());
+            _programQuery = GetEntityQuery(ComponentType.ReadOnly<TrafficLightProgram>());
         }
 
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
@@ -66,7 +75,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
             if (_written.Count != 0) Verify();
 
             bool autoLights = CitySettingsSystem.IsSet(PolicyId.AutoTrafficLights);
-            if (autoLights && _choiceQuery.IsEmptyIgnoreFilter) return;
+            if (autoLights && _choiceQuery.IsEmptyIgnoreFilter && _programQuery.IsEmptyIgnoreFilter) return;
             if (_updatedEdgeQuery.IsEmptyIgnoreFilter) return;
 
             _seen.Clear();
@@ -83,6 +92,13 @@ namespace TrafficLanesMarkings.Systems.Lanes
         {
             if (!EntityManager.Exists(node) || !EntityManager.HasBuffer<ConnectedEdge>(node)) return;
             if (EntityManager.HasComponent<Temp>(node) || EntityManager.HasComponent<Deleted>(node)) return;
+
+            if (TrafficLightUtils.IsProtected(EntityManager, node))
+            {
+                if (TrafficLightUtils.KeepLights(EntityManager, node))
+                    Mod.log.Info($"traffic lights put back at node {node.Index}: it has a manual or timed program");
+                return;
+            }
 
             var kind = TrafficLightUtils.GetChoice(EntityManager, node);
             if (kind == TrafficLightChoiceKind.PlayerOn || (kind == TrafficLightChoiceKind.None && autoLights)) return;

@@ -16,6 +16,11 @@ namespace TrafficLanesMarkings.Components
         VehicleRestrictions = 5,
         /// <summary>Manual and Timed Traffic Lights: off, every junction runs the game's cycle.</summary>
         TimedTrafficLights = 6,
+        /// <summary>The signals at train and metro junctions, and the tracks held there.</summary>
+        TrainSignals = 7,
+        /// <summary>The signs that stand by themselves: guide signs, exit signs and street
+        /// names.</summary>
+        RoadSigns = 8,
     }
 
     /// <summary>
@@ -41,7 +46,9 @@ namespace TrafficLanesMarkings.Components
         /// their defaults after loading.</summary>
         public FixedList512Bytes<int> policies;
 
-        private const int kVersion = 1;
+        // 2: has the policies for high priority roads and roundabouts (slots 22 to 35). The layout
+        // is that of 1: the number of slots says what a save holds.
+        private const int kVersion = 2;
 
         public readonly bool IsOn(Feature feature) => (featuresOff & (1u << (int)feature)) == 0;
 

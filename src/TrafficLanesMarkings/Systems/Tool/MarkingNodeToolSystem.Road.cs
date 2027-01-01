@@ -57,7 +57,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 MarkingRoadDrawing.MapForStretch(EntityManager, edge, target, sameWay, _stretchMap);
                 return added
                     ? MarkingRoadDrawing.AddLine(EntityManager, edge, line, target, _stretchMap) >= 0
-                    : MarkingRoadDrawing.RemoveLine(EntityManager, edge, line, target, _stretchMap);
+                    : ChangeRoadInStretch(target, () => MarkingRoadDrawing.RemoveLine(EntityManager, edge, line, target, _stretchMap));
             }, out int applied, out int skipped);
             ReportStretch(applied + 1, skipped);
             log.Debug($"tool: line {(added ? "drawn" : "removed")} along the stretch of road #{edge.Index}: {applied} other road(s), {skipped} skipped");
@@ -65,7 +65,7 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         /// <summary>Shift+click closing a fill on a road: the same fill on every road of the
         /// stretch whose lanes match. A vertex on a crossing of two lines needs both lines on
-        /// that road.</summary>
+        /// that road. A raised island is left out where it would lie on a lane.</summary>
         private void AddAreaAlongStretch(int areaIndex)
         {
             Entity edge = _selectedEdge;
@@ -84,7 +84,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                         if (found >= 0) _stretchLineMap[i] = found;
                     }
                 }
-                return MarkingRoadDrawing.AddArea(EntityManager, edge, areaIndex, target, _stretchMap, _stretchLineMap);
+                return ChangeRoadInStretch(target, () => MarkingRoadDrawing.AddArea(EntityManager, edge, areaIndex, target, _stretchMap, _stretchLineMap));
             }, out int applied, out int skipped);
             if (lines.IsCreated) lines.Dispose();
             ReportStretch(applied + 1, skipped);

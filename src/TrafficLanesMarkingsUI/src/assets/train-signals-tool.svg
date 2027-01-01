@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Train Signals tool button: a signal on its post beside a railway track.
+       White-on-transparent to match the other tool box icons. -->
+  <rect x="6" y="4.5" width="13" height="23" rx="5" stroke="#ffffff" stroke-width="3.5"/>
+  <circle cx="12.5" cy="11.5" r="2.8" fill="#ffffff"/>
+  <circle cx="12.5" cy="20.5" r="2.8" fill="#ffffff"/>
+  <path d="M12.5 28 V43 M7 43 H18" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M29 5 V43 M41 5 V43" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <path d="M25.5 11 H44.5 M25.5 20 H44.5 M25.5 29 H44.5 M25.5 38 H44.5" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+</svg>
