@@ -1,0 +1,29 @@
+TLM road defaults
+version 1
+# The two lines along the center turn lane of TLM's own road types
+# (Systems/Prefabs/TurnLaneRoadSystem.cs). "game" is the line made for that lane: solid towards
+# the through lanes and dashed towards the turn lane, yellow in a North American city and white in
+# a European one. A line style named here would look the same in both.
+# The format is explained in RoadPacks.tlm.txt.
+
+roadtype RoadPrefab TrafficLanesMarkings Turn Lane Small Road
+roadline -1.5 game
+roadline 1.5 game
+roadtype RoadPrefab TrafficLanesMarkings Turn Lane Small Road - Double Sided Parking
+roadline -1.5 game
+roadline 1.5 game
+roadtype RoadPrefab TrafficLanesMarkings Turn Lane Small Road - Double Sided Parking Angled
+roadline -1.5 game
+roadline 1.5 game
+roadtype RoadPrefab TrafficLanesMarkings Turn Lane Medium Road
+roadline -1.5 game
+roadline 1.5 game
+roadtype RoadPrefab TrafficLanesMarkings Turn Lane Medium Road - Double Sided Parking
+roadline -1.5 game
+roadline 1.5 game
+roadtype RoadPrefab TrafficLanesMarkings Turn Lane Medium Road - Double Sided Parking Angled
+roadline -1.5 game
+roadline 1.5 game
+roadtype RoadPrefab TrafficLanesMarkings Turn Lane Large Road
+roadline -1.5 game
+roadline 1.5 game

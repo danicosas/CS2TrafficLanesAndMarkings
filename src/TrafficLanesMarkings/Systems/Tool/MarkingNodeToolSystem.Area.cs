@@ -17,6 +17,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         {
             if (_state == MarkingToolState.SourceSelected)
                 DropSource();
+            LeaveSymbolMode();
             if (_state != MarkingToolState.NodeSelected) return false;
             EnterAreaSelecting();
             log.Debug($"area: entered AreaSelecting via UI on node #{_selectedNode.Index}");
@@ -118,6 +119,29 @@ namespace TrafficLanesMarkings.Systems.Tool
                     pv.position = pos;
                     _areaPolygon[i] = pv;
                 }
+            }
+        }
+
+        /// <summary>Call after line <paramref name="lineIndex"/> of the selection was deleted in
+        /// the panel. Corners of the fill being drawn follow the new line numbers; one on a
+        /// crossing with that line is taken back, since the fill has no outline yet to keep.</summary>
+        public void OnLineDeleted(int lineIndex)
+        {
+            for (int i = _areaPolygon.Count - 1; i >= 0; i--)
+            {
+                var pv = _areaPolygon[i];
+                if (pv.kind != AreaAnchorKind.LineIntersection) continue;
+                pv.refIndex = MarkingIntersectionExtractor.AfterLineRemoved(pv.refIndex, lineIndex);
+                _areaPolygon[i] = pv;
+            }
+            for (int i = _areaPolygon.Count - 1; i >= 0; i--)
+            {
+                if (_areaPolygon[i].kind != AreaAnchorKind.LineIntersection || _areaPolygon[i].refIndex != MarkingIntersectionExtractor.kNoCrossing) continue;
+                _areaPolygon.RemoveAt(i);
+                if (i == 0 || i >= _areaPolygon.Count) continue;
+                var previous = _areaPolygon[i - 1];
+                previous.edgeToNext = ClassifyEdge(ToCandidate(previous), ToCandidate(_areaPolygon[i]));
+                _areaPolygon[i - 1] = previous;
             }
         }
 
@@ -268,6 +292,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         /// next frame and spawns the vanilla Area entity.</summary>
         private void AreaClose()
         {
+            if (_state != MarkingToolState.AreaSelecting || _areaPolygon.Count < 3) return;
             // Closing edge, from the last vertex back to the first.
             var last = _areaPolygon[_areaPolygon.Count - 1];
             last.edgeToNext = ClassifyEdge(ToCandidate(last), ToCandidate(_areaPolygon[0]));
@@ -280,27 +305,33 @@ namespace TrafficLanesMarkings.Systems.Tool
             if (!EntityManager.HasBuffer<MarkingAreaVertex>(_selectedNode))
                 EntityManager.AddBuffer<MarkingAreaVertex>(_selectedNode);
 
-            var areas = EntityManager.GetBuffer<MarkingArea>(_selectedNode);
-            var verts = EntityManager.GetBuffer<MarkingAreaVertex>(_selectedNode);
-            int firstVertex = verts.Length;
-            for (int i = 0; i < _areaPolygon.Count; i++)
-                verts.Add(ToStoredVertex(_areaPolygon[i]));
             // A picked template of stripes, grid or chevron gives the fill its kind, line
             // style, angle and spacing; its fill style is _currentAreaStyle already.
             MarkingTemplate lineFill = _fillTemplate != null && _fillTemplate.IsLineFill ? _fillTemplate : null;
-            areas.Add(new MarkingArea
+            var area = new MarkingArea
             {
                 styleId = _currentAreaStyle,
                 visible = true,
-                firstVertex = firstVertex,
                 vertexCount = _areaPolygon.Count,
                 fillKind = lineFill != null ? lineFill.fillKind : MarkingFillKind.Surface,
                 fillAngleDeg = lineFill != null ? lineFill.fillAngleDeg : MarkingArea.kDefaultFillAngleDeg,
                 fillSpacingM = lineFill != null ? lineFill.fillSpacingM : MarkingArea.kDefaultFillSpacingM,
                 fillLineStyle = lineFill != null ? lineFill.fillLineStyle : (int)MarkingStyle.Solid,
-            });
+            };
+            SetUpIsland(ref area);
 
-            int areaCount = areas.Length;
+            int areaCount = 0;
+            // An island that is refused leaves the contour as it was drawn.
+            if (!ChangeDrawing(() =>
+            {
+                var verts = EntityManager.GetBuffer<MarkingAreaVertex>(_selectedNode);
+                area.firstVertex = verts.Length;
+                for (int i = 0; i < _areaPolygon.Count; i++)
+                    verts.Add(ToStoredVertex(_areaPolygon[i]));
+                var areas = EntityManager.GetBuffer<MarkingArea>(_selectedNode);
+                areas.Add(area);
+                areaCount = areas.Length;
+            }, AreaClose)) return;
 
             // Updated makes MarkingAreaEmissionSystem pick up the change next frame.
             EntityManager.MarkUpdated(_selectedNode);

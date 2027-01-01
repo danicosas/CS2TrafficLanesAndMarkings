@@ -29,7 +29,7 @@ namespace TrafficLanesMarkings.Systems.Emission
         /// so that the line follows the default for the road type, or the game where there is
         /// none. For "as the game paints it" use <see cref="SetGame"/>. False when nothing
         /// changed.</summary>
-        public static bool Set(EntityManager em, Entity edge, float lateralM, MarkingEdgeLineMode? mode, int style)
+        public static bool Set(EntityManager em, Entity edge, float lateralM, MarkingEdgeLineMode? mode, int style, MarkingLineLook look = default)
         {
             if (!em.HasBuffer<MarkingEdgeLine>(edge))
             {
@@ -51,12 +51,13 @@ namespace TrafficLanesMarkings.Systems.Emission
                     lateralM = lateralM,
                     mode = mode.Value,
                     style = style,
+                    look = look,
                     signature = LaneConnectorUtils.Signature(em, edge),
                 };
                 if (found >= 0)
                 {
                     var old = lines[found];
-                    if (old.mode == entry.mode && (entry.mode != MarkingEdgeLineMode.Restyled || old.style == entry.style)) return false;
+                    if (MarkingEdgeLine.SamePaint(old.mode, old.style, old.look, entry.mode, entry.style, entry.look)) return false;
                     lines[found] = entry;
                 }
                 else
@@ -80,8 +81,7 @@ namespace TrafficLanesMarkings.Systems.Emission
         public static bool TryGetTypeDefault(EntityManager em, Entity edge, float lateralM, out RoadTypeDefault line)
         {
             line = default;
-            return em.HasComponent<PrefabRef>(edge)
-                   && RoadTypeLineSystem.TryGetEffective(em.GetComponentData<PrefabRef>(edge).m_Prefab, lateralM, out line);
+            return em.HasComponent<PrefabRef>(edge) && RoadTypeLineSystem.TryGetEffective(edge, lateralM, out line);
         }
 
         public static bool IsHiddenWhole(EntityManager em, Entity edge)
@@ -125,6 +125,10 @@ namespace TrafficLanesMarkings.Systems.Emission
 
         public static bool HasAny(EntityManager em, Entity edge)
             => em.HasBuffer<MarkingEdgeLine>(edge) || em.HasComponent<MarkingOverride>(edge);
+
+        /// <summary>How many of the game's lines the road has a setting of its own for.</summary>
+        public static int Count(EntityManager em, Entity edge)
+            => em.HasBuffer<MarkingEdgeLine>(edge) ? em.GetBuffer<MarkingEdgeLine>(edge, isReadOnly: true).Length : 0;
 
         /// <summary>Records the lane layout a road's drawn lines and fills belong to, the
         /// first time something is drawn on it.</summary>
@@ -172,10 +176,10 @@ namespace TrafficLanesMarkings.Systems.Emission
         /// Lateral positions are seen along the edge, so they are mirrored for a piece that runs
         /// the other way; a setting whose line the piece does not have (another lane layout) is
         /// left behind. Returns how many of the lines and fills drawn on the road the piece
-        /// got.</summary>
-        public static int CarryOver(EntityManager em, Entity from, Entity piece, bool sameWay)
+        /// got. <paramref name="moved"/>: see <see cref="MarkingRoadDrawing.CarryOver"/>.</summary>
+        public static int CarryOver(EntityManager em, Entity from, Entity piece, bool sameWay, bool moved = false)
         {
-            int drawn = MarkingRoadDrawing.CarryOver(em, from, piece, sameWay);
+            int drawn = MarkingRoadDrawing.CarryOver(em, from, piece, sameWay, moved: moved);
             if (em.HasComponent<MarkingOverride>(from) && !em.HasComponent<MarkingOverride>(piece))
                 em.AddComponentData(piece, em.GetComponentData<MarkingOverride>(from));
             if (!em.HasBuffer<MarkingEdgeLine>(from) || em.HasBuffer<MarkingEdgeLine>(piece)) return drawn;

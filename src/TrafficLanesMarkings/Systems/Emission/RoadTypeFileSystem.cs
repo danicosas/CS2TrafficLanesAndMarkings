@@ -9,7 +9,6 @@ using Colossal.PSI.Environment;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.SceneFlow;
-using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Utilities;
 
@@ -165,7 +164,7 @@ namespace TrafficLanesMarkings.Systems.Emission
             for (int i = first; i < entries.Count; i++)
             {
                 RoadTypeLine entry = entries[i];
-                int at = set.FindIndex(s => math.abs(s.line.lateralM - entry.lateralM) < MarkingEdgeLine.kMatchM && RoadTypeRecords.SameType(s.line, entry));
+                int at = set.FindIndex(s => s.line.SameLine(entry) && RoadTypeRecords.SameType(s.line, entry));
                 if (at < 0)
                 {
                     set.Add(new PackLine { line = entry, pack = pack });
@@ -343,7 +342,7 @@ namespace TrafficLanesMarkings.Systems.Emission
             if (a.Count != b.Count) return false;
             for (int i = 0; i < a.Count; i++)
             {
-                if (a[i].lateralM != b[i].lateralM || a[i].mode != b[i].mode || a[i].style != b[i].style || !RoadTypeRecords.SameType(a[i], b[i])) return false;
+                if (a[i].lateralM != b[i].lateralM || a[i].measure != b[i].measure || a[i].section != b[i].section || a[i].mode != b[i].mode || a[i].style != b[i].style || !a[i].look.Equals(b[i].look) || !RoadTypeRecords.SameType(a[i], b[i])) return false;
             }
             return true;
         }

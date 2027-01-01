@@ -5,6 +5,7 @@
 
 import { bindValue, useValue } from "cs2/api";
 import { BINDING_GROUP } from "../bindingGroup";
+import { KeyNames, useKeyNames } from "./keyNames";
 import { STRINGS, StringKey, Locale, DEFAULT_LOCALE, resolveLocale } from "./strings";
 
 const LOCALE_BINDING = bindValue<string>(BINDING_GROUP, "GetLocale", DEFAULT_LOCALE);
@@ -16,6 +17,10 @@ const interpolate = (template: string, params?: Record<string, string | number>)
     return v === undefined || v === null ? `{${k}}` : String(v);
   });
 };
+
+// {key:ActionName}: the key the player has bound to one of TLM's actions.
+const withKeys = (text: string, keys: KeyNames, noKey: string): string =>
+  text.replace(/\{key:(\w+)\}/g, (_, action) => keys[action] || noKey);
 
 // Falls back to en-US for a key missing in the requested locale, then to the key itself,
 // so a dynamic key that bypassed type checking still shows up visibly.
@@ -32,5 +37,6 @@ export const translate = (
 export const useT = (): ((key: StringKey, params?: Record<string, string | number>) => string) => {
   const rawLocale = useValue(LOCALE_BINDING);
   const resolved = resolveLocale(rawLocale);
-  return (key, params) => translate(resolved, key, params);
+  const keys = useKeyNames();
+  return (key, params) => withKeys(translate(resolved, key, params), keys, translate(resolved, "key.none"));
 };

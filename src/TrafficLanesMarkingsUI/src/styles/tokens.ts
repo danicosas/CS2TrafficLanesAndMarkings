@@ -1,64 +1,82 @@
-// Design tokens shared by the React components and the styled templates.
+// Design tokens shared by the React components and the styled templates: the look of the game's
+// own panels and controls.
 //
-// Text, accent and blur tokens point at the game's own CSS custom properties (defined in
-// Cities2_Data/Content/Game/UI/index.css), so they follow the player's theme and accent
-// setting. Game-defined vars work from styled-components values, as in Traffic, Road
-// Builder and TTE; custom props declared in our own SCSS resolve empty.
-// cohtml ignores var(--x, fallback) fallbacks, so every var used here must exist in the
-// game stylesheet. The remaining literals either have no stable game counterpart (alpha
-// overlays) or feed SVG presentation attributes (Icon stroke), where var() does not
-// resolve; those copy the game's palette values.
+// Whatever the game has a CSS variable for points at that variable (they are defined in
+// Cities2_Data/Content/Game/UI/index.css), so TLM's windows follow the player's interface
+// style, its colours, the interface transparency and the text scale. cohtml ignores
+// var(--x, fallback) fallbacks, so every variable used here must exist in the game's sheet, for
+// every interface style (":root" there).
+//
+// cohtml rejects var() inside shorthand declarations (background, border, border-color,
+// border-radius; Player.log says "Custom CSS expressions are not supported in shorthand
+// declaration"): tokens with a variable go into longhands only, through the helpers in
+// mixins.ts where one value has four of them.
+//
+// The literals are what the game has no variable for, and the colours that carry a meaning: those
+// also feed SVG attributes (Icon stroke), where var() does not resolve.
 
 export const tokens = {
-  // Colors.
-  // The panel background is a near-opaque literal in the game's navy family rather than
-  // var(--panelColorDark): the game runs that at ~0.7 opacity, which washes out a dense
-  // tool panel over bright terrain (TTE works around the same thing by overriding
-  // --panelOpacityDark). Rows are tinted with white overlays so they pick up the
-  // background hue.
-  colorPanelBg:        "rgba(20, 26, 36, 0.96)",
-  // Solid surface for floating layers (dropdown menus, tooltips) that overlap other UI:
-  // glass with blur smears the content behind them into unreadable blotches.
-  colorSurfaceSolid:   "rgba(24, 30, 40, 0.98)",
-  colorRowBg:          "rgba(255, 255, 255, 0.035)",
-  colorRowBgHover:     "rgba(255, 255, 255, 0.08)",
-  colorRowBgActive:    "rgba(70, 140, 255, 0.22)",
+  // Panels: the header and the content of the game's default panel
+  // (game-ui/common/panel/themes/default.module.scss), with its blur and corners.
+  colorPanelHeader:    "var(--panelColorDark)",
+  colorPanelBody:      "var(--panelColorNormal)",
+  panelGradient:       "linear-gradient(var(--panelGradientStart), var(--panelGradientEnd))",
+  panelBlur:           "var(--panelBlur)",
+  panelRadius:         "var(--panelRadius)",
+  colorPanelTitle:     "var(--accentColorNormal)",
 
-  // Filled rather than outlined buttons, so they read as native CS2 controls.
-  colorBtnBg:          "rgba(255, 255, 255, 0.07)",
-  colorBtnBgHover:     "rgba(255, 255, 255, 0.14)",
-  // Dark text for accent-filled controls (game --focusedTextColorDark).
-  colorTextOnAccent:   "#141B22",
+  // Groups and rows inside a panel.
+  colorRowBg:          "var(--sectionBackgroundColor)",
+  colorRowBgHover:     "var(--hoverColorBright)",
+  colorDivider:        "var(--dividerColor)",
 
-  // The blur the game applies to its own panels; use as `backdrop-filter` wherever
-  // colorPanelBg is the surface.
-  backdropBlur:        "var(--panelBlur)",
-
-  // Borders: soft for separators, mid for interactive elements, strong for focus.
-  colorBorderSoft:     "rgba(255, 255, 255, 0.10)",
-  colorBorderMid:      "rgba(255, 255, 255, 0.18)",
-  colorBorderStrong:   "rgba(255, 255, 255, 0.35)",
-
-  // Text. Primary/muted follow the game's own text roles (#F0FBFF and its
-  // 60%-alpha secondary); dim is the same tone at 40% (no stable game var).
-  colorTextPrimary:    "var(--normalTextColor)",
-  colorTextMuted:      "var(--menuText2Normal)",
-  colorTextDim:        "rgba(240, 251, 255, 0.4)",
-
-  // Accents. accentColorNormal follows the player's accent-color setting.
-  // cohtml rejects var() inside shorthand declarations (background, border, border-color,
-  // border-radius; Player.log says "Custom CSS expressions are not supported in shorthand
-  // declaration"), so colorAccent may only go into longhands such as color and
-  // background-color. colorAccentSoft is used in border shorthands, so it is the literal
-  // value of the game's --accentColorLightHighlight (#9ee2fc80). Status colors are
-  // literals because they feed Icon stroke attributes.
+  // Buttons: those of the game's tool options (tool-button-new.module.scss).
+  colorBtnBg:          "var(--toolbarButtonColor)",
+  colorBtnBgHover:     "var(--toolbarButtonColor-hover)",
+  colorBtnBgPressed:   "var(--toolbarButtonColor-pressed)",
+  // What is active or picked. In the game's default style this is its colour for selected
+  // buttons (--selectedColor); unlike that one it follows the player's interface style.
+  colorActive:         "var(--accentColorDark)",
+  colorActiveHover:    "var(--accentColorDark-hover)",
+  // Text and icons on colorActive.
+  colorTextOnActive:   "#F0FBFF",
   colorAccent:         "var(--accentColorNormal)",
-  colorAccentSoft:     "rgba(158, 226, 252, 0.5)",
-  colorAccentDim:      "rgba(90, 170, 255, 0.18)",
+  colorAccentLight:    "var(--accentColorLight)",
+
+  // Fields, dropdowns and their menus: those of the game's options
+  // (game-ui/menu/themes/dropdown.module.scss). Their text colour belongs to their ground: in the
+  // bright style both change.
+  colorFieldBg:        "var(--menuControl1)",
+  colorFieldBgHover:   "var(--menuControl1--hover)",
+  colorFieldBorder:    "var(--menuControlBorder)",
+  colorFieldText:      "var(--menuText1Normal)",
+  colorMenuBg:         "var(--menuControl2)",
+  colorMenuHover:      "var(--menuHoverColor)",
+  colorMenuText:       "rgba(255, 255, 255, 0.9)",
+  // Behind the small pictures of styles, which are drawn for a dark ground.
+  colorSwatchBg:       "var(--commonBlack)",
+
+  // Tooltips (tooltip-renderer.module.scss).
+  colorTooltipBg:      "var(--tooltipColor)",
+  tooltipFilter:       "var(--tooltipFilter)",
+
+  // Text. Muted and dim are the game's text colour (#F0FBFF) with less opacity: its own
+  // variables for lesser text are either as bright as the main one or too dark for a panel of the
+  // bright style.
+  colorTextPrimary:    "var(--normalTextColor)",
+  colorTextMuted:      "rgba(240, 251, 255, 0.72)",
+  colorTextDim:        "rgba(240, 251, 255, 0.5)",
+
+  colorBorderMid:      "rgba(255, 255, 255, 0.3)",
+  colorBorderStrong:   "rgba(255, 255, 255, 0.5)",
+
+  // Meanings: the values of the game's --negativeColor, --positiveColor and --warningColor, which
+  // are the same in every interface style.
   colorDanger:         "#e95f4a",
-  colorDangerSoft:     "rgba(233, 95, 74, 0.22)",
+  colorDangerSoft:     "rgba(233, 95, 74, 0.3)",
   colorSuccess:        "#8bdb46",
   colorWarning:        "#ffa42d",
+  colorStatusBg:       "rgba(20, 27, 34, 0.6)",
 
   // Spacing.
   // In cohtml 1rem is one game-coordinate pixel, not 1/16 of the root font size. The
@@ -67,54 +85,31 @@ export const tokens = {
   space1:  "4rem",
   space2:  "8rem",
   space3:  "12rem",
-  space4:  "16rem",
-  space5:  "20rem",
-  space6:  "24rem",
 
-  // Border radii. Literals, because border-radius is a shorthand and cohtml rejects var()
-  // there; following --panelRadius would take four corner longhands.
+  // Corners of controls, as the game's tool buttons and fields have them. Those of a panel are
+  // panelRadius.
   radiusSm: "3rem",
   radiusMd: "4rem",
-  radiusLg: "6rem",
-  radiusXl: "8rem",
 
   // Typography.
-  // Never set font-family. cohtml has no Arial, sans-serif, monospace or Roboto; the
-  // only font is the game's own SDF font (which covers Cyrillic, CJK and so on), and any
-  // family override, even the generic "monospace", renders as empty squares. For aligned
-  // digit columns use `font-variant-numeric: tabular-nums` instead of monospace. A custom
-  // face would have to be bundled as a .ttf through webpack and @font-face.
-  fontSizeXs:  "10rem",
-  fontSizeSm:  "11rem",
-  fontSizeMd:  "12rem",
-  fontSizeLg:  "13rem",
-  fontSizeXl:  "15rem",
-  fontWeightRegular: "400",
-  fontWeightMedium:  "500",
-  fontWeightBold:    "600",
+  // The game's own sizes, which follow the player's text scale. Never set font-family: cohtml
+  // has no Arial, sans-serif, monospace or Roboto, and any family override, even the generic
+  // "monospace", renders as empty squares. For aligned digit columns use
+  // `font-variant-numeric: tabular-nums` instead of monospace.
+  fontSizeSm:  "var(--fontSizeXS)", // 12rem: notes, headings of groups, buttons
+  fontSizeMd:  "var(--fontSizeS)",  // 14rem: text
+  fontSizeLg:  "var(--fontSizeM)",  // 16rem: titles
+  fontWeightBold:  "bold",
   lineHeightTight: "1.2",
-  lineHeightBase:  "1.4",
+  lineHeightBase:  "1.35",
 
-  // Motion. Fast for hover and focus, normal for state changes. cohtml does not support
-  // every easing curve, so only ease and ease-out are used.
+  // Motion. cohtml does not support every easing curve, so only ease and ease-out are used.
   transitionFast:   "0.1s ease",
   transitionNormal: "0.18s ease-out",
 
-  // Elevation.
-  shadowSm: "0 2rem 8rem rgba(0, 0, 0, 0.5)",
-  shadowMd: "0 4rem 20rem rgba(0, 0, 0, 0.5)",
-  shadowLg: "0 8rem 32rem rgba(0, 0, 0, 0.6)",
-
-  // Layout. calc() does not work in cohtml, so the panel's max height is a fixed value
-  // that leaves the bottom toolbar visible on most screens; the panel scrolls past it.
-  panelWidth:     "300rem",
-  panelMaxHeight: "800rem",
-
-  // Icon sizes.
-  iconSizeXs: "10rem",
-  iconSizeSm: "12rem",
-  iconSizeMd: "14rem",
-  iconSizeLg: "18rem",
+  // The highest body of a window: with its title bar it leaves the game's bottom toolbar visible
+  // on most screens. What does not fit scrolls.
+  bodyMaxHeight: "756rem",
 } as const;
 
 export type Token = keyof typeof tokens;

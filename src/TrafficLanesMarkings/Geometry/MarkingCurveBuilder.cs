@@ -22,11 +22,26 @@ namespace TrafficLanesMarkings.Geometry
         // 0..100% stepper onto [0, kMaxPullFactor].
         public const float kMaxPullFactor = 0.8f;
 
+        /// <summary>A line's curvature set to another amount, as the panel does: a line that bows
+        /// the other way (see <see cref="Build(float3, float2, float3, float2, float)"/>) still
+        /// does.</summary>
+        public static float WithAmount(float curvature, float amount) => curvature < 0f ? -amount : amount;
+
         public static Bezier4x3 Build(float3 a, float2 ta, float3 b, float2 tb)
             => Build(a, ta, b, tb, kPullFactor);
 
+        /// <summary>A negative pull factor is one of the same size on a road that runs the other
+        /// way: the side a line across a road bows to follows the road's direction, so a line
+        /// keeps its shape with it when its road is joined to one drawn the other way
+        /// (MarkingRoadDrawing.CarryOver).</summary>
         public static Bezier4x3 Build(float3 a, float2 ta, float3 b, float2 tb, float pullFactor)
         {
+            if (pullFactor < 0f)
+            {
+                ta = -ta;
+                tb = -tb;
+                pullFactor = -pullFactor;
+            }
             float chord = math.distance(a, b);
             float pull = chord * math.clamp(pullFactor, 0f, kMaxPullFactor);
             ResolveTravelTangents(a, ta, b, tb, chord, out float3 ta3, out float3 tb3);

@@ -14,8 +14,10 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// <summary>
     /// Manual Traffic Lights: select a junction with lights and switch each of its lights by
     /// clicking it. Every road shows a light per way through the junction that exists and
-    /// one for its crossing. Selecting a junction puts it under manual control with the
-    /// lights it shows at that moment; it stays as set when the tool closes, until the
+    /// one for its crossing. Buses in a bus lane and trams on their own track can be given lights
+    /// of their own with the sign behind the car lights (SignalItems). Selecting a junction
+    /// puts it under manual control with the vehicle lights it shows at that moment; its
+    /// crossings follow them until the player takes one by hand. It stays as set when the tool closes, until the
     /// player gives it back to the game (the AUTO icon in its middle, or the reset key).
     ///
     /// Internally a <see cref="TrafficLightProgram"/> of kind Manual: one step that never
@@ -32,7 +34,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         public const string kHint = "manualTrafficLights";
         public const string kHintSelected = "manualTrafficLights.selected";
         public const string kMessageNoLights = "trafficLightPrograms.noLights";
-        public const string kMessageLevelCrossing = "trafficLightPrograms.levelCrossing";
+        public const string kMessageBridge = "trafficLightPrograms.bridge";
         public const string kMessageTimed = "manualTrafficLights.timed";
 
         private const float kRefreshSeconds = 0.5f;
@@ -86,6 +88,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             _hoveredJunction = Entity.Null;
             if (_resetAction != null) _resetAction.shouldBeEnabled = false;
         }
+
+        protected override void OnViewSwitched() => _nextRefreshTime = 0f;
 
         private void Deselect()
         {
@@ -158,21 +162,17 @@ namespace TrafficLanesMarkings.Systems.Tool
                 }
                 else
                 {
-                    var item = _items[_hoveredItem];
-                    TrafficLightProgramUtils.ToggleLight(EntityManager, _selected, 0, item.edge, item.movement);
+                    string refusal = SignalItems.Click(EntityManager, _selected, 0, _items[_hoveredItem], LeftHandTraffic);
+                    if (refusal != null) ShowMessage(refusal);
                 }
                 _fastRefreshFrames = kFastRefreshFrames;
                 return;
             }
             if (_hoveredJunction == Entity.Null) return;
-            if (_hoveredState == JunctionLightState.LevelCrossing)
-            {
-                ShowMessage(kMessageLevelCrossing);
-                return;
-            }
             if (!TrafficLightProgramUtils.CanHaveProgram(EntityManager, _hoveredJunction))
             {
-                ShowMessage(kMessageNoLights);
+                // A crossing of a road and a train or metro track can have a program.
+                ShowMessage(_hoveredState == JunctionLightState.LevelCrossing ? kMessageBridge : kMessageNoLights);
                 return;
             }
             if (TrafficLightProgramUtils.HasProgram(EntityManager, _hoveredJunction) && !IsManual(_hoveredJunction))
@@ -211,7 +211,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             }
             if (_hoveredJunction != Entity.Null && EntityManager.HasComponent<Node>(_hoveredJunction))
             {
-                bool usable = _hoveredState == JunctionLightState.On && TrafficLightProgramUtils.CanHaveProgram(EntityManager, _hoveredJunction);
+                bool usable = TrafficLightProgramUtils.CanHaveProgram(EntityManager, _hoveredJunction);
                 rings.Add(new HoverRing
                 {
                     position = EntityManager.GetComponentData<Node>(_hoveredJunction).m_Position,
@@ -223,8 +223,9 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         public override void CollectIcons(OverlayLevel level, float3 cameraPosition, List<WorldIcon> icons)
         {
-            // The persistent markers come from Timed Traffic Lights, which shows both kinds.
-            if (level != OverlayLevel.Active) return;
+            // Persistent: the markers of the junctions under manual control. While Timed Traffic
+            // Lights is open it shows them itself, with its own.
+            if (level == OverlayLevel.Persistent && (!PersistentOverlays.IsOn(kToolKey) || m_ToolSystem.activeTool is TimedTrafficLightToolSystem)) return;
             for (int i = 0; i < _items.Count; i++)
             {
                 icons.Add(new WorldIcon { id = _items[i].id, position = _items[i].position, kind = _items[i].icon, highlight = i == _hoveredItem });
@@ -233,7 +234,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             {
                 icons.Add(new WorldIcon
                 {
-                    id = _selected.Index * 8 + 7,
+                    id = SignalItems.IconId(_selected, SignalItems.kAutoSlot),
                     position = _positions[_items.Count],
                     kind = WorldIconKind.SignalAuto,
                     highlight = _hoveredItem == _items.Count,
@@ -244,7 +245,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             for (int i = 0; i < _markers.Count; i++)
             {
                 if (_markers[i].node == _selected) continue;
-                icons.Add(new WorldIcon { id = _markers[i].node.Index * 8 + 6, position = _markers[i].position, kind = _markers[i].icon });
+                if (level == OverlayLevel.Persistent && _markers[i].icon != WorldIconKind.SignalProgramManual) continue;
+                icons.Add(new WorldIcon { id = SignalItems.IconId(_markers[i].node, SignalItems.kMarkerSlot), position = _markers[i].position, kind = _markers[i].icon });
             }
         }
 

@@ -13,20 +13,29 @@ namespace TrafficLanesMarkings.Systems.Signals
 {
     /// <summary>
     /// Keeps traffic light programs valid when their junction changes. Runs on junctions with
-    /// a program that the game is rebuilding (Updated) or removing (Deleted):
+    /// a program that change this frame (<see cref="ChangedJunctions"/>), and when one is removed:
     ///
-    ///   - the junction lost its lights (Toggle Traffic Lights, the game's road tools, a
-    ///     policy, "remove all") or became a level crossing: the program goes;
-    ///   - a road was removed (or joined to another, which replaces the edge): the lights
-    ///     stored for it go, with one log line; a program left with nothing green goes too.
-    ///     After a split they name the road's piece by now (JunctionCarryOver);
-    ///   - a road was added: it is red in every step until the player sets it, one log line;
+    ///   - the junction can no longer have lights (too few roads, a roundabout) or became a
+    ///     crossing with a waterway: the program goes. A train or metro track that is built through
+    ///     it, or taken away, is a road added or removed as below. Lights that were only taken away are back by now
+    ///     (TrafficLightChoiceSystem);
+    ///   - a road was removed: the lights stored for it go, with one log line; a program left
+    ///     with nothing green goes too. After a split they name the road's piece by now, and
+    ///     after a join the joined road, whichever way it runs (JunctionCarryOver);
+    ///   - a road was added: its vehicle lights are red in every step until the player sets
+    ///     them, and its crossing follows the vehicle lights where the program has crossings
+    ///     that do; one log line;
+    ///   - a road was turned round or made again as another type (<see cref="Redirect"/>): the
+    ///     vehicle lights of traffic it no longer brings in go as those of a removed road do, and
+    ///     where traffic drives in from it that did not before it counts as an added road, and
+    ///     the player is told that it has no green yet;
     ///   - a group whose leader went is led by its first remaining member.
     ///
     /// Modification5: after NetComponentsSystem (Modification4) has added or removed the
     /// node's TrafficLights and the lanes are rebuilt, before the Cleanup that destroys
     /// what is Deleted. Main thread, and only on frames where such a junction changes.
-    /// Nothing here touches lanes.
+    /// Nothing here touches lanes, and nothing has to be rebuilt for it: TrafficLightProgramSystem
+    /// reads the stored lights anew each time it sets the signals.
     /// </summary>
     public partial class TrafficLightProgramValidationSystem : GameSystemBase
     {
@@ -34,9 +43,13 @@ namespace TrafficLanesMarkings.Systems.Signals
 
         private EntityQuery _changedQuery;
         private EntityQuery _allQuery;
+        private EntityQuery _changedRoads;
+        private readonly HashSet<Entity> _junctions = new HashSet<Entity>();
         private readonly List<SignalApproach> _approaches = new List<SignalApproach>();
         private readonly HashSet<Entity> _roads = new HashSet<Entity>();
         private readonly HashSet<Entity> _dropped = new HashSet<Entity>();
+        private readonly List<(Entity node, Entity road, SignalVehicles before, SignalVehicles after)> _redirected
+            = new List<(Entity node, Entity road, SignalVehicles before, SignalVehicles after)>();
 
         protected override void OnCreate()
         {
@@ -52,21 +65,27 @@ namespace TrafficLanesMarkings.Systems.Signals
                 All = new[] { ComponentType.ReadOnly<TrafficLightProgram>() },
                 None = new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() },
             });
-            RequireForUpdate(_changedQuery);
+            _changedRoads = GetEntityQuery(ChangedJunctions.Roads);
+            RequireAnyForUpdate(_changedQuery, _allQuery);
         }
+
+        /// <summary>From JunctionCarryOver, earlier in the frame: a road the program has lights for
+        /// brings other kinds of vehicles into the junction than before.</summary>
+        public void Redirect(Entity node, Entity road, SignalVehicles before, SignalVehicles after) => _redirected.Add((node, road, before, after));
 
         protected override void OnUpdate()
         {
-            using (var changed = _changedQuery.ToEntityArray(Allocator.Temp))
+            ChangedJunctions.Collect(EntityManager, _changedQuery, _changedRoads, _allQuery, _junctions);
+            if (_junctions.Count > 0)
             {
-                for (int i = 0; i < changed.Length; i++)
+                foreach (Entity node in _junctions)
                 {
-                    Entity node = changed[i];
                     if (EntityManager.HasComponent<Deleted>(node)) continue;
                     Validate(node);
                 }
+                RepairGroups();
             }
-            RepairGroups();
+            _redirected.Clear();
         }
 
         private void Validate(Entity node)
@@ -76,7 +95,7 @@ namespace TrafficLanesMarkings.Systems.Signals
             {
                 TrafficLightProgramUtils.Remove(em, node, "the junction has no traffic lights of its own any more");
                 // Applied: a tool of the game changed the junction this frame. Without it the
-                // lights went for another reason (a policy, a reset), which is no road change.
+                // lights went for another reason, which is no road change.
                 if (em.HasComponent<Applied>(node)) DroppedSettings.Add(DroppedKind.TrafficLightProgram);
                 return;
             }
@@ -91,6 +110,18 @@ namespace TrafficLanesMarkings.Systems.Signals
                 if (ends.m_Start == node || ends.m_End == node) _roads.Add(edge);
             }
 
+            // Roads whose vehicle lights went, and roads that drive in now and have none yet.
+            int cleared = 0, unlit = 0;
+            for (int i = 0; i < _redirected.Count; i++)
+            {
+                var (junction, road, before, after) = _redirected[i];
+                if (junction != node || !_roads.Contains(road)) continue;
+                if (TrafficLightProgramUtils.KeepVehicleLights(em, node, road, before, after) && (before & ~after) != 0) cleared++;
+                // Buses can go by the car lights the road has already.
+                var entering = after & ~before;
+                if (entering != SignalVehicles.None && !TrafficLightProgramUtils.HasGreen(em, node, road, entering)) unlit++;
+            }
+
             _dropped.Clear();
             bool anyGreen = false;
             var lights = em.GetBuffer<TrafficLightStepLight>(node);
@@ -101,27 +132,33 @@ namespace TrafficLanesMarkings.Systems.Signals
                     _dropped.Add(lights[i].edge);
                     lights.RemoveAt(i);
                 }
-                else if (lights[i].step != TrafficLightProgram.kSnapshotStep && lights[i].green != SignalMovements.None)
+                else if (lights[i].step != TrafficLightProgram.kSnapshotStep && lights[i].lights.AnyGreen)
                 {
                     anyGreen = true;
                 }
             }
 
             var program = em.GetComponentData<TrafficLightProgram>(node);
-            if (_dropped.Count > 0)
+            if (_dropped.Count + cleared > 0)
             {
-                log.Info($"traffic light program at node {node.Index}: {_dropped.Count} road(s) removed or replaced, their lights dropped");
+                log.Info($"traffic light program at node {node.Index}: {_dropped.Count} road(s) removed or replaced and {cleared} driven the other way, their lights dropped");
                 if (!anyGreen)
                 {
                     TrafficLightProgramUtils.Remove(em, node, "no light is green in any step after a road changed");
                     DroppedSettings.Add(DroppedKind.TrafficLightProgram);
                     return;
                 }
-                DroppedSettings.Add(DroppedKind.TrafficLightRoad, _dropped.Count);
+                DroppedSettings.Add(DroppedKind.TrafficLightRoad, _dropped.Count + cleared);
             }
             int roads = _roads.Count;
-            if (roads > program.approachCount && program.approachCount > 0)
-                log.Info($"traffic light program at node {node.Index}: {roads - program.approachCount} road(s) added, red in every step until set");
+            // A road that took the place of another counts too.
+            int added = roads - (program.approachCount - _dropped.Count) + unlit;
+            if (added > 0 && program.approachCount > 0)
+            {
+                TrafficLightProgramUtils.FollowOnAddedRoads(em, node, _roads);
+                log.Info($"traffic light program at node {node.Index}: {added} road(s) added, their vehicle lights red in every step until set");
+            }
+            DroppedSettings.Add(DroppedKind.TrafficLightGreen, unlit);
             if (program.approachCount != roads)
             {
                 program.approachCount = (byte)System.Math.Min(255, roads);

@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Utilities;
 
 namespace TrafficLanesMarkings.Systems.Tool
 {
-    // Named templates: the settings of a line (style and curvature) or of a fill (style and
+    // Named templates: the settings of a line (style, curvature, colour, width and the style's own) or of a fill (style and
     // kind; for stripes, grid and chevron also line style, angle and spacing) saved under a
     // name, all in one file (MarkingTemplateFile), shared by all cities. Saving, renaming and
     // deleting follow the named presets (the Presets part). A picked template gives its
@@ -143,13 +144,14 @@ namespace TrafficLanesMarkings.Systems.Tool
             log.Debug($"tool: next fills from template '{template.name}' (style {template.styleId}, kind {template.fillKind})");
         }
 
-        /// <summary>"Save as template" on a line's row: keeps the line's style and curvature
+        /// <summary>"Save as template" on a line's row: keeps the line's style, curvature and look
         /// under <paramref name="typed"/>.</summary>
         public void SaveLineTemplate(string typed, MarkingLine line)
-            => SaveTemplate(typed, new MarkingTemplate { style = line.style, curvature = line.curvature });
+            => SaveTemplate(typed, new MarkingTemplate { style = line.style, curvature = math.abs(line.curvature), look = line.look });
 
         /// <summary>"Save as template" on a fill's row: keeps the fill's style and kind, and
-        /// for stripes, grid and chevron its line style, angle and spacing.</summary>
+        /// for stripes, grid and chevron its line style, angle and spacing, for a raised island its
+        /// surface, height, kerb width and corner radius.</summary>
         public void SaveFillTemplate(string typed, MarkingArea area)
         {
             var template = new MarkingTemplate
@@ -157,8 +159,15 @@ namespace TrafficLanesMarkings.Systems.Tool
                 isFill = true,
                 styleId = area.styleId,
                 // A kind this version does not know is drawn as a surface.
-                fillKind = area.fillKind <= MarkingFillKind.Chevron ? area.fillKind : MarkingFillKind.Surface,
+                fillKind = area.fillKind <= MarkingFillKind.Island ? area.fillKind : MarkingFillKind.Surface,
             };
+            if (template.fillKind == MarkingFillKind.Island)
+            {
+                template.islandSurface = area.islandSurface;
+                template.islandHeightM = area.islandHeightM;
+                template.kerbWidthM = area.kerbWidthM;
+                template.cornerRadiusM = area.cornerRadiusM;
+            }
             if (template.IsLineFill)
             {
                 template.fillLineStyle = area.fillLineStyle;

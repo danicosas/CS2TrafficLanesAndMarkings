@@ -31,12 +31,15 @@ namespace TrafficLanesMarkings.Systems.City
         Import = 6,
         ExportMarkings = 7,
         ImportMarkings = 8,
+        /// <summary>On the City tools tab (CityMaintenanceSystem.Types.cs).</summary>
+        RemoveTypes = 9,
     }
 
     /// <summary>What the last maintenance action did. <c>a</c> and <c>b</c> are its two
     /// counts (see each action), <c>types</c> and <c>typesSkipped</c> the road types whose
     /// defaults a markings export wrote, an import added or a markings reset cleared, and
-    /// those the import left out,
+    /// those the import left out, <c>closedWays</c> and <c>openWays</c> what the raised islands
+    /// of a markings import do (CityMarkingsImporter),
     /// <c>detail</c> a file path or the system's error text, and <c>error</c> says what went
     /// wrong when <c>ok</c> is false: "noFile", "io", "format" or, for a markings file,
     /// "markingsFormat" (the UI has the words for each).</summary>
@@ -48,6 +51,8 @@ namespace TrafficLanesMarkings.Systems.City
         public int b;
         public int types;
         public int typesSkipped;
+        public int closedWays;
+        public int openWays;
         public string detail;
         public string error;
     }
@@ -72,8 +77,9 @@ namespace TrafficLanesMarkings.Systems.City
     /// so a large city is not rebuilt in one frame.
     ///
     /// Reset all markings resets every junction and road that has anything Copy takes
-    /// (MarkingClipboardUtils.CanCopy), as the panel's own reset button does for one, and
-    /// clears the city's defaults per road type; those of packs stay.
+    /// (MarkingClipboardUtils.CanCopy), and clears the city's defaults per road type; those
+    /// of packs stay. The panel's own reset button also takes a junction that is only set to
+    /// manual; this one passes it by.
     ///
     /// Export markings and Import markings are the same pair for what the marking editor
     /// stores (<see cref="CityMarkings"/>), in a file of their own. The city's defaults per
@@ -139,7 +145,7 @@ namespace TrafficLanesMarkings.Systems.City
         public static bool Request(MaintenanceAction action)
         {
             CityMaintenanceSystem system = s_Instance;
-            if (system == null || action == MaintenanceAction.None || Busy || !CitySettingsSystem.HasCity
+            if (system == null || action == MaintenanceAction.None || Busy || CityFileSystem.Busy || !CitySettingsSystem.HasCity
                 || !GameManager.instance.gameMode.IsGame()) return false;
             system._requested = action;
             s_Serial++;
@@ -165,14 +171,16 @@ namespace TrafficLanesMarkings.Systems.City
                 None = new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() },
             });
             // Upgraded is the game's own component for road upgrades; crossings and traffic
-            // lights changed with the tools live there.
+            // lights changed with the tools live there. A light choice that only repeats what the
+            // game does anyway is in TrafficLightChoice alone.
             _ruleNodeQuery = GetEntityQuery(new EntityQueryDesc
             {
                 All = new[] { ComponentType.ReadOnly<Node>() },
                 Any = new[]
                 {
                     ComponentType.ReadOnly<LaneConnector>(), ComponentType.ReadOnly<LaneArrow>(), ComponentType.ReadOnly<PrioritySign>(),
-                    ComponentType.ReadOnly<JunctionRule>(), ComponentType.ReadOnly<Upgraded>(),
+                    ComponentType.ReadOnly<JunctionRule>(), ComponentType.ReadOnly<Upgraded>(), ComponentType.ReadOnly<TrafficLightChoice>(),
+                    ComponentType.ReadOnly<TrainSignalHold>(),
                 },
                 None = new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() },
             });
@@ -187,16 +195,19 @@ namespace TrafficLanesMarkings.Systems.City
                 None = new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() },
             });
             // Everything Copy takes from a junction or a road (MarkingClipboardUtils.CanCopy),
-            // for the markings export and for Reset all markings.
+            // for the markings export and for Reset all markings; and a junction that is only set
+            // to manual, for the export (the reset passes it by).
             _markedQuery = GetEntityQuery(new EntityQueryDesc
             {
                 Any = new[]
                 {
                     ComponentType.ReadOnly<MarkingLine>(), ComponentType.ReadOnly<MarkingArea>(), ComponentType.ReadOnly<MarkingPointOffset>(),
                     ComponentType.ReadOnly<MarkingOverride>(), ComponentType.ReadOnly<MarkingApproach>(), ComponentType.ReadOnly<MarkingEdgeLine>(),
+                    ComponentType.ReadOnly<MarkingNodeSettings>(), ComponentType.ReadOnly<MarkingSymbol>(),
                 },
                 None = new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() },
             });
+            CreateTypeQueries();
             _nodeQuery = GetEntityQuery(new EntityQueryDesc
             {
                 All = new[] { ComponentType.ReadOnly<Node>(), ComponentType.ReadOnly<ConnectedEdge>() },
@@ -262,6 +273,10 @@ namespace TrafficLanesMarkings.Systems.City
                     return;
                 case MaintenanceAction.RemoveParked:
                     _a = DeleteVehicles(_parkedQuery);
+                    Finish(action, true, "");
+                    return;
+                case MaintenanceAction.RemoveTypes:
+                    _a = RemoveTypes((TrafficTypes)CitySettingsSystem.Get(PolicyId.RemoveTypes));
                     Finish(action, true, "");
                     return;
                 case MaintenanceAction.Export:
@@ -381,7 +396,7 @@ namespace TrafficLanesMarkings.Systems.City
 
         private void Finish(MaintenanceAction action, bool ok, string detail, string error = "")
         {
-            s_Last = new MaintenanceResult { action = action, ok = ok, a = _a, b = _b, types = _types, typesSkipped = _typesSkipped, detail = detail ?? "", error = error };
+            s_Last = new MaintenanceResult { action = action, ok = ok, a = _a, b = _b, types = _types, typesSkipped = _typesSkipped, closedWays = _markingsImporter?.ClosedWays ?? 0, openWays = _markingsImporter?.OpenWays ?? 0, detail = detail ?? "", error = error };
             s_Serial++;
             Stop();
             if (!ok)
@@ -393,12 +408,13 @@ namespace TrafficLanesMarkings.Systems.City
             {
                 case MaintenanceAction.ClearTraffic: log.Info($"maintenance: clear traffic: {_a} vehicles removed"); break;
                 case MaintenanceAction.RemoveParked: log.Info($"maintenance: remove parked vehicles: {_a} vehicles removed"); break;
+                case MaintenanceAction.RemoveTypes: log.Info($"maintenance: remove by type: {_a} vehicles and pedestrians removed ({(TrafficTypes)CitySettingsSystem.Get(PolicyId.RemoveTypes)})"); break;
                 case MaintenanceAction.ResetRules: log.Info($"maintenance: reset all traffic rules: {_a} junctions and {_b} roads reset"); break;
                 case MaintenanceAction.ResetMarkings: log.Info($"maintenance: reset all markings: {_a} junctions and {_b} roads reset, defaults of {_types} road types cleared"); break;
                 case MaintenanceAction.Export: log.Info($"maintenance: export: {_a} rules on {_b} junctions and roads written to {detail}"); break;
                 case MaintenanceAction.Import: log.Info($"maintenance: import: {_a} rules applied, {_b} skipped, from {detail}"); break;
                 case MaintenanceAction.ExportMarkings: log.Info($"maintenance: export markings: the markings of {_a} junctions and {_b} roads and the defaults of {_types} road types written to {detail}"); break;
-                case MaintenanceAction.ImportMarkings: log.Info($"maintenance: import markings: {_a} junctions and roads pasted, {_b} skipped; defaults of {_types} road types added, {_typesSkipped} skipped; from {detail}"); break;
+                case MaintenanceAction.ImportMarkings: log.Info($"maintenance: import markings: {_a} junctions and roads pasted, {_b} skipped; defaults of {_types} road types added, {_typesSkipped} skipped; raised islands close {s_Last.closedWays} ways, {s_Last.openWays} lanes keep their only way on; from {detail}"); break;
             }
         }
 
@@ -407,6 +423,11 @@ namespace TrafficLanesMarkings.Systems.City
         private int DeleteVehicles(EntityQuery query)
         {
             using var vehicles = query.ToEntityArray(Allocator.Temp);
+            return DeleteVehicles(vehicles);
+        }
+
+        private int DeleteVehicles(NativeArray<Entity> vehicles)
+        {
             var commands = new EntityCommandBuffer(Allocator.Temp);
             int count = 0;
             for (int i = 0; i < vehicles.Length; i++)
@@ -418,15 +439,22 @@ namespace TrafficLanesMarkings.Systems.City
                     Entity controller = EntityManager.GetComponentData<Controller>(vehicle).m_Controller;
                     if (controller != Entity.Null && controller != vehicle) continue;
                 }
-                DynamicBuffer<LayoutElement> layout = EntityManager.HasBuffer<LayoutElement>(vehicle)
-                    ? EntityManager.GetBuffer<LayoutElement>(vehicle, isReadOnly: true)
-                    : default;
-                VehicleUtils.DeleteVehicle(commands, vehicle, layout);
+                DeleteVehicle(EntityManager, commands, vehicle);
                 count++;
             }
             commands.Playback(EntityManager);
             commands.Dispose();
             return count;
+        }
+
+        /// <summary>Has a vehicle removed the way the game does it, every trailer and carriage
+        /// of it included.</summary>
+        internal static void DeleteVehicle(EntityManager em, EntityCommandBuffer commands, Entity vehicle)
+        {
+            DynamicBuffer<LayoutElement> layout = em.HasBuffer<LayoutElement>(vehicle)
+                ? em.GetBuffer<LayoutElement>(vehicle, isReadOnly: true)
+                : default;
+            VehicleUtils.DeleteVehicle(commands, vehicle, layout);
         }
 
         private bool ResetNodeRules(Entity node)
@@ -436,6 +464,7 @@ namespace TrafficLanesMarkings.Systems.City
             removed += LaneArrowUtils.Reset(EntityManager, node);
             removed += PrioritySignUtils.Reset(EntityManager, node);
             removed += JunctionRuleUtils.Reset(EntityManager, node);
+            removed += TrainSignalUtils.Reset(EntityManager, node);
             if (TrafficLightUtils.ResetToDefault(EntityManager, node)) removed++;
             return removed > 0;
         }

@@ -6,6 +6,7 @@ using Unity.Entities;
 using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Systems.Emission;
+using TrafficLanesMarkings.Utilities;
 using SecondaryLane = Game.Net.SecondaryLane;
 using SubLane = Game.Net.SubLane;
 
@@ -133,7 +134,7 @@ namespace TrafficLanesMarkings.Geometry
         }
 
         /// <summary>Marks the boundaries the edge's secondary lanes run along. Pieces across the
-        /// road and the editor's own lanes are left out.</summary>
+        /// road, the editor's own lanes, and guardrails and fences are left out.</summary>
         private static void MarkPainted(EntityManager em, Entity edge, List<MarkingRoadLine> rows)
         {
             if (rows.Count == 0 || !em.HasBuffer<SubLane>(edge) || !em.HasComponent<EdgeGeometry>(edge)) return;
@@ -144,7 +145,8 @@ namespace TrafficLanesMarkings.Geometry
             {
                 Entity lane = subLanes[i].m_SubLane;
                 if (!em.HasComponent<SecondaryLane>(lane) || !em.HasComponent<Curve>(lane)) continue;
-                if (em.HasComponent<TLMSegmentLink>(lane) || em.HasComponent<TLMFillLink>(lane) || em.HasComponent<TLMAutoLink>(lane)) continue;
+                if (em.HasComponent<TLMSegmentLink>(lane) || em.HasComponent<TLMFillLink>(lane) || em.HasComponent<TLMAutoLink>(lane)
+                    || em.HasComponent<TLMSymbolLink>(lane) || EdgingModels.IsEdging(em, lane)) continue;
                 var curve = em.GetComponentData<Curve>(lane);
                 if (curve.m_Length < kMinPaintedLengthM) continue;
                 float3 middle = MathUtils.Position(curve.m_Bezier, 0.5f);

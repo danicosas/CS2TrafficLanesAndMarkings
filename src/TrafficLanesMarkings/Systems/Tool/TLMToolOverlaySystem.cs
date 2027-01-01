@@ -7,19 +7,20 @@ using Unity.Entities;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
+using TrafficLanesMarkings.Systems.UI;
 
 namespace TrafficLanesMarkings.Systems.Tool
 {
     /// <summary>
     /// Ground overlay every TLM tool shares: the rings around whatever the active tool is
-    /// hovering or has selected (<see cref="TLMToolSystemBase.CollectRings"/>). Drawn through the vanilla
+    /// hovering or has selected (<see cref="TLMToolSystemBase.CollectRings"/>) and, while the tool
+    /// box is open, those around what the player changed with each tool whose switch is on
+    /// (<see cref="TLMToolSystemBase.CollectPersistentRings"/>). Drawn through the vanilla
     /// <see cref="OverlayRenderSystem"/>. A tool with more to draw keeps its own overlay
     /// system next to this one, as the marking tool does.
     /// </summary>
     public partial class TLMToolOverlaySystem : GameSystemBase
     {
-        // Height above the terrain from which a ring counts as being on an elevated deck.
-        private const float kElevatedMinHeight = 0.75f;
         private const float kOutlineWidth = 0.35f;
         private const float kPressedOutlineWidth = 0.6f;
 
@@ -35,6 +36,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         private ToolSystem _toolSystem;
         private OverlayRenderSystem _overlayRenderSystem;
         private TerrainSystem _terrainSystem;
+        private TLMUISystem _uiSystem;
         private readonly List<HoverRing> _rings = new List<HoverRing>();
 
         protected override void OnCreate()
@@ -43,19 +45,30 @@ namespace TrafficLanesMarkings.Systems.Tool
             _toolSystem = World.GetOrCreateSystemManaged<ToolSystem>();
             _overlayRenderSystem = World.GetOrCreateSystemManaged<OverlayRenderSystem>();
             _terrainSystem = World.GetOrCreateSystemManaged<TerrainSystem>();
+            _uiSystem = World.GetOrCreateSystemManaged<TLMUISystem>();
+        }
+
+        private void CollectPersistentRings()
+        {
+            var camera = Camera.main;
+            if (camera == null) return;
+            float3 cameraPosition = camera.transform.position;
+            var tools = TLMToolSystemBase.Tools;
+            for (int i = 0; i < tools.Count; i++)
+                if (PersistentOverlays.IsOn(tools[i].ToolKey)) tools[i].CollectPersistentRings(cameraPosition, _rings);
         }
 
         protected override void OnUpdate()
         {
-            if (!(_toolSystem.activeTool is TLMToolSystemBase tool)) return;
             _rings.Clear();
-            tool.CollectRings(_rings);
+            if (_uiSystem.ToolboxOpen) CollectPersistentRings();
+            if (_toolSystem.activeTool is TLMToolSystemBase tool) tool.CollectRings(_rings);
             if (_rings.Count == 0) return;
 
             var buffer = _overlayRenderSystem.GetBuffer(out JobHandle deps);
             // Drawing happens on the main thread, so jobs still writing to the buffer finish first.
             deps.Complete();
-            var heightData = _terrainSystem.GetHeightData();
+            var height = new OverlayHeight(_terrainSystem);
 
             for (int i = 0; i < _rings.Count; i++)
             {
@@ -70,18 +83,11 @@ namespace TrafficLanesMarkings.Systems.Tool
                     default: outline = kNormal; fill = kNormalFill; break;
                 }
 
-                // Projected rings follow the terrain; on a bridge or ramp projection would drop
-                // the ring to the ground below, so there it is drawn at its true height.
-                float ground = TerrainUtils.SampleHeight(ref heightData, ring.position);
-                var style = ring.position.y - ground > kElevatedMinHeight
-                    ? (OverlayRenderSystem.StyleFlags)0
-                    : OverlayRenderSystem.StyleFlags.Projected;
-
                 buffer.DrawCircle(
                     outlineColor: outline,
                     fillColor: fill,
                     outlineWidth: width,
-                    styleFlags: style,
+                    styleFlags: height.StyleAt(ring.position),
                     direction: new float2(0f, 1f),
                     position: ring.position,
                     diameter: ring.diameter);

@@ -26,6 +26,8 @@ namespace TrafficLanesMarkings.Systems.UI
             // Tool box buttons and the marking panel's close button: toggles the tool with
             // that key.
             CreateTrigger<string>("ToggleTool", OnToggleTool);
+            // The eye on a tool's button: its changes stay on the map while the tool box is open.
+            CreateTrigger<string, bool>("SetToolPersistent", PersistentOverlays.Set);
             // Sent once when a drag or resize of the tool box ends.
             CreateTrigger<int, int, int, int>("SetToolboxLayout", OnSetToolboxLayout);
         }
@@ -49,23 +51,34 @@ namespace TrafficLanesMarkings.Systems.UI
             };
             if (Mod.Settings != null)
             {
-                Mod.Settings.ToolboxLayout = $"{vm.x},{vm.y},{vm.w},{vm.h}";
+                vm.scale = InterfaceScale;
+                Mod.Settings.ToolboxLayout = $"{vm.x},{vm.y},{vm.w},{vm.h},{vm.scale}";
                 Mod.Settings.Apply();
             }
             _toolboxLayout.Value = vm;
         }
 
-        /// <summary>"x,y,w,h", or the default layout (x = -1: never placed) for anything
-        /// else.</summary>
+        /// <summary>For the place of a window the player dragged: notes the interface scale it was
+        /// placed at, and returns the text the settings keep (read by
+        /// ParseSpeedPaletteLayout).</summary>
+        private static string PlaceText(ToolboxLayoutVM place)
+        {
+            place.scale = InterfaceScale;
+            return $"{place.x},{place.y},{place.scale}";
+        }
+
+        /// <summary>"x,y,w,h" and the interface scale, 100 when it is missing, or the default
+        /// layout (x = -1: never placed) for anything else.</summary>
         private static ToolboxLayoutVM ParseToolboxLayout(string value)
         {
             var vm = new ToolboxLayoutVM();
             if (string.IsNullOrEmpty(value)) return vm;
             var parts = value.Split(',');
-            if (parts.Length != 4) return vm;
+            if (parts.Length != 4 && parts.Length != 5) return vm;
             if (!int.TryParse(parts[0], out int x) || !int.TryParse(parts[1], out int y)
                 || !int.TryParse(parts[2], out int w) || !int.TryParse(parts[3], out int h)) return vm;
             if (x < 0 || y < 0 || w < 0 || h < 0) return vm;
+            if (parts.Length == 5 && int.TryParse(parts[4], out int scale) && scale > 0) vm.scale = scale;
             vm.x = x;
             vm.y = y;
             vm.w = w;
@@ -74,7 +87,7 @@ namespace TrafficLanesMarkings.Systems.UI
         }
 
         /// <summary>Pushes a new <see cref="ToolbarVM"/> only when the tool list, the active
-        /// tool or the tool box key's press count changed.</summary>
+        /// tool, a tool's persistent overlay or the tool box key's press count changed.</summary>
         private void RefreshToolbar()
         {
             var tools = TLMToolSystemBase.Tools;
@@ -87,6 +100,7 @@ namespace TrafficLanesMarkings.Systems.UI
                 bool available = CityFeatures.IsToolAvailable(tools[i].ToolKey);
                 h.Add(tools[i].IsActive);
                 h.Add(available);
+                h.Add(PersistentOverlays.IsSet(tools[i].ToolKey));
                 if (available) shown++;
             }
             if (h.Value == _lastToolbarHash) return;
@@ -96,8 +110,15 @@ namespace TrafficLanesMarkings.Systems.UI
             int next = 0;
             for (int i = 0; i < tools.Count; i++)
             {
-                if (CityFeatures.IsToolAvailable(tools[i].ToolKey))
-                    vm.tools[next++] = new ToolButtonVM { key = tools[i].ToolKey, active = tools[i].IsActive };
+                string key = tools[i].ToolKey;
+                if (!CityFeatures.IsToolAvailable(key)) continue;
+                vm.tools[next++] = new ToolButtonVM
+                {
+                    key = key,
+                    active = tools[i].IsActive,
+                    canPersist = PersistentOverlays.Has(key),
+                    persistent = PersistentOverlays.IsSet(key),
+                };
             }
             _toolbar.Value = vm;
         }

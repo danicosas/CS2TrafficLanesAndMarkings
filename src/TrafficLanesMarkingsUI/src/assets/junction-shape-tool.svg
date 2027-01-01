@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Junction Shape tool button: a road end cut at an angle, with a grip on its corner and
+       arrows that move it back and forth. White-on-transparent to match the other tool box
+       icons. -->
+  <path d="M15 45 V27 L33 20 V45" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M24 38 V43 M24 29 V32" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="33" cy="20" r="4" fill="#ffffff"/>
+  <path d="M7 11 H29 M12 5.5 L6 11 L12 16.5 M24 5.5 L30 11 L24 16.5" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

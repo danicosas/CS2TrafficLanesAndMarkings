@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- World icon: bicycles banned from this lane group by the player. Red rim and bar. -->
+  <circle cx="24" cy="24" r="21.5" fill="#141a24" fill-opacity="0.92" stroke="#e5484d" stroke-width="3"/>
+  <g stroke="#ffffff" stroke-opacity="0.5" stroke-width="2.4">
+    <circle cx="15.5" cy="29" r="5.5"/>
+    <circle cx="32.5" cy="29" r="5.5"/>
+    <path d="M15.5 29 L20 19.5 H29.5 L23.5 29 H15.5 M20 19.5 L23.5 29 M28.5 15.5 L32.5 29" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M17.5 16.5 H22 M28.5 15.5 H32" stroke-linecap="round"/>
+  </g>
+  <path d="M10.5 37.5 L37.5 10.5" stroke="#e5484d" stroke-width="4" stroke-linecap="round"/>
+</svg>

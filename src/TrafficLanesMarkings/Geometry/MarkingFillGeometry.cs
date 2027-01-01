@@ -49,7 +49,7 @@ namespace TrafficLanesMarkings.Geometry
             }
         }
 
-        private static float2 Rotate(float2 d, float a)
+        internal static float2 Rotate(float2 d, float a)
         {
             math.sincos(a, out float s, out float c);
             return new float2(d.x * c - d.y * s, d.x * s + d.y * c);

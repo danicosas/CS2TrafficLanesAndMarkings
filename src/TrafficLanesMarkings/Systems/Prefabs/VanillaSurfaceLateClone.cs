@@ -14,10 +14,11 @@ namespace TrafficLanesMarkings.Systems.Prefabs
     /// <summary>
     /// Builds the vanilla-surface fill styles (grass, sand, pavement, tiles; style slots 15+) by
     /// registering copies of vanilla decorative SurfacePrefabs. Each copy gets its own instance of
-    /// the vanilla material, the vanilla renderer priority and the Roads decal layer added.
+    /// the vanilla material, the vanilla renderer priority and the Roads decal layer added. At the
+    /// same moment TLM's own fill surfaces are added (<see cref="FillSurfaces"/>).
     ///
     /// Registration has to happen on a regular frame after loading, the same way
-    /// ExtraAssetsImporter registers G87 surfaces. Clones created while a save is loading render
+    /// ExtraAssetsImporter registers surfaces. Clones created while a save is loading render
     /// as the grey 'Missing Area' prefab: the area batch system only picks up prefabs in their
     /// Created frame, and that frame passes before rendering starts.
     /// </summary>
@@ -49,8 +50,8 @@ namespace TrafficLanesMarkings.Systems.Prefabs
         // stay in PrefabSystem for the whole process, so later save loads must not add them again.
         private static World _world;
         private static bool _done;
-        // Without a warning, a gate that never opens leaves no trace in the log: the clone-backed
-        // fill styles just fall back to concrete.
+        // Without a warning, a gate that never opens leaves no trace in the log: the fill styles
+        // just fall back to concrete.
         private static int _gateFrames;
         private static bool _gateWarned;
         private const int kGateWarnFrames = 3600; // ≈ 1 min at 60 fps
@@ -77,7 +78,7 @@ namespace TrafficLanesMarkings.Systems.Prefabs
                 if (++_gateFrames >= kGateWarnFrames && !_gateWarned)
                 {
                     _gateWarned = true;
-                    log.Warn($"[late-clone] gate not passed after {kGateWarnFrames} frames (gameMode={gm?.gameMode.ToString() ?? "<no GameManager>"}, state={gm?.state.ToString() ?? "-"}) — surface clones missing, clone-backed fill styles will fall back to concrete");
+                    log.Warn($"[late-clone] gate not passed after {kGateWarnFrames} frames (gameMode={gm?.gameMode.ToString() ?? "<no GameManager>"}, state={gm?.state.ToString() ?? "-"}) — fill surfaces missing, every fill will be drawn as concrete");
                 }
                 return false;
             }
@@ -90,6 +91,14 @@ namespace TrafficLanesMarkings.Systems.Prefabs
             catch (Exception e)
             {
                 log.Error($"[late-clone] creating surface clones failed: {e}");
+            }
+            try
+            {
+                FillSurfaces.Create(_world.GetOrCreateSystemManaged<PrefabSystem>());
+            }
+            catch (Exception e)
+            {
+                log.Error($"[late-clone] creating TLM's own fill surfaces failed: {e}");
             }
             return true;
         }

@@ -36,6 +36,18 @@ using TrafficLanesMarkings.Utilities;
 // connections to a target carriageway only when the arrows change which lanes lead there, and
 // leaves every other carriageway's connections as the game recorded them.
 //
+// A center turn lane at the junction (CustomLaneSystem.TurnLane.cs) puts every group through the
+// recording; what it rules out goes before the arrows, so arrows and connectors win over it.
+//
+// Where highways split or merge, with the policy for it on (CustomLaneSystem.Highway.cs), every
+// group goes through the recording as well; also before the arrows.
+//
+// What connectors and arrows take away is kept aside for emergency vehicles on a call, with the
+// policy for it on (CustomLaneSystem.Emergency.cs).
+//
+// Connectors for tram, train and metro tracks are another kind (ConnectorKinds.Track) and never
+// start a recording: CreateNodeLane asks CustomLaneSystem.Tracks.cs.
+//
 // Feature switches (m_TlmCity, the city's CitySettings): the connectors, junction rules and
 // priority signs of a switched-off feature are read as if the junction had none.
 //
@@ -133,6 +145,9 @@ public partial class CustomLaneSystem
 
 		public bool m_IsForbidden;
 
+		// Forbidden because a center turn lane makes this turn (TlmApplyCenter), not by a ban.
+		public bool m_IsLastResort;
+
 		public bool m_IsTurn;
 
 		public bool m_IsRight;
@@ -188,11 +203,44 @@ public partial class CustomLaneSystem
 		// One element: non-zero while CreateNodeLane records instead of creating.
 		public NativeArray<int> m_Recording;
 
+		// The center turn lanes at the junction being built (CustomLaneSystem.TurnLane.cs).
+		public NativeList<TlmCenterLane> m_Centers;
+
+		// One element: the lane into a center turn lane that is being created.
+		public NativeArray<TlmEntryLane> m_Entry;
+
+		// The car lanes that lead into the junction being built, when it is one where the
+		// highway lane rules apply (CustomLaneSystem.Highway.cs).
+		public NativeList<ConnectPosition> m_HighwaySources;
+
+		// The connections of the current source group that connectors or arrows took away
+		// (CustomLaneSystem.Emergency.cs).
+		public NativeList<TlmPendingLane> m_Removed;
+
+		// One element: non-zero while those are being created.
+		public NativeArray<int> m_ForEmergencies;
+
+		// The raised islands at the junction being built, each as first and count of its points, and
+		// the lane groups of which a lane was made or closed (CustomLaneSystem.Islands.cs).
+		public NativeList<int2> m_Islands;
+
+		public NativeList<uint> m_IslandOpen;
+
+		public NativeList<uint> m_IslandClosed;
+
 		public TlmGroupState(Allocator allocator)
 		{
 			m_Pending = new NativeList<TlmPendingLane>(16, allocator);
 			m_BlockedGroups = new NativeList<ushort>(8, allocator);
 			m_Recording = new NativeArray<int>(1, allocator);
+			m_Centers = new NativeList<TlmCenterLane>(4, allocator);
+			m_Entry = new NativeArray<TlmEntryLane>(1, allocator);
+			m_HighwaySources = new NativeList<ConnectPosition>(8, allocator);
+			m_Removed = new NativeList<TlmPendingLane>(16, allocator);
+			m_ForEmergencies = new NativeArray<int>(1, allocator);
+			m_Islands = new NativeList<int2>(4, allocator);
+			m_IslandOpen = new NativeList<uint>(16, allocator);
+			m_IslandClosed = new NativeList<uint>(16, allocator);
 		}
 
 		public void Dispose()
@@ -200,11 +248,19 @@ public partial class CustomLaneSystem
 			m_Pending.Dispose();
 			m_BlockedGroups.Dispose();
 			m_Recording.Dispose();
+			m_Centers.Dispose();
+			m_Entry.Dispose();
+			m_HighwaySources.Dispose();
+			m_Removed.Dispose();
+			m_ForEmergencies.Dispose();
+			m_Islands.Dispose();
+			m_IslandOpen.Dispose();
+			m_IslandClosed.Dispose();
 		}
 	}
 
-	// m_TlmConnectors, m_TlmArrows, m_TlmRules, m_TlmSigns and m_TlmCity are declared in the
-	// generated half (port script, 5f).
+	// m_TlmConnectors, m_TlmArrows, m_TlmRules, m_TlmSigns, m_TlmIslands and m_TlmCity are declared
+	// in the generated half (port script, 5f).
 	private partial struct UpdateLanesJob
 	{
 		/// <summary>Priority signs (Components/PrioritySign). Called with the yield value the
@@ -250,7 +306,8 @@ public partial class CustomLaneSystem
 
 		/// <summary>Stands in front of the game's CreateNodeLane (renamed CreateNodeLaneVanilla
 		/// by the port script), so every call the game's code makes goes through here. Outside a
-		/// source group with connectors it passes straight on.</summary>
+		/// source group with connectors it passes straight on, except for a track connection the
+		/// player's connectors close.</summary>
 		private bool CreateNodeLane(int jobIndex, ref int nodeLaneIndex, ref Unity.Mathematics.Random random, ref float curviness, ref bool isSkipped, Entity owner, LaneBuffer laneBuffer, NativeList<MiddleConnection> middleConnections, ConnectPosition sourcePosition, ConnectPosition targetPosition, CompositionFlags intersectionFlags, uint group, ushort laneIndex, bool isUnsafe, bool isForbidden, bool isTemp, bool trackOnly, int yield, Temp ownerTemp, bool isTurn, bool isRight, bool isGentle, bool isUTurn, bool isRoundabout, bool isLeftLimit, bool isRightLimit, bool isMergeLeft, bool isMergeRight, bool fixedTangents, RoadTypes roadPassThrough)
 		{
 			if (laneBuffer.m_Tlm.m_Recording[0] != 0 && !trackOnly && !isRoundabout && ((sourcePosition.m_LaneData.m_Flags | targetPosition.m_LaneData.m_Flags) & LaneFlags.Master) == 0)
@@ -279,12 +336,24 @@ public partial class CustomLaneSystem
 				laneBuffer.m_Tlm.m_Pending.Add(in value);
 				return false;
 			}
+			if (trackOnly)
+			{
+				if (TlmTrackClosed(owner, sourcePosition, targetPosition, isTemp))
+				{
+					return false;
+				}
+			}
+			else
+			{
+				TlmCloseTrack(owner, ref sourcePosition, ref targetPosition, isTemp);
+			}
 			return CreateNodeLaneVanilla(jobIndex, ref nodeLaneIndex, ref random, ref curviness, ref isSkipped, owner, laneBuffer, middleConnections, sourcePosition, targetPosition, intersectionFlags, group, laneIndex, isUnsafe, isForbidden, isTemp, trackOnly, yield, ownerTemp, isTurn, isRight, isGentle, isUTurn, isRoundabout, isLeftLimit, isRightLimit, isMergeLeft, isMergeRight, fixedTangents, roadPassThrough);
 		}
 
+		// For cars.
 		private static bool TlmIsSource(LaneConnector connector, ConnectPosition position)
 		{
-			return connector.sourceEdge == position.m_Owner && connector.sourceLane == position.m_LaneData.m_Index;
+			return connector.kind == ConnectorKinds.Road && connector.sourceEdge == position.m_Owner && connector.sourceLane == position.m_LaneData.m_Index;
 		}
 
 		private static bool TlmIsTarget(LaneConnector connector, ConnectPosition position)
@@ -325,10 +394,22 @@ public partial class CustomLaneSystem
 		{
 			laneBuffer.m_Tlm.m_Pending.Clear();
 			laneBuffer.m_Tlm.m_BlockedGroups.Clear();
+			laneBuffer.m_Tlm.m_Removed.Clear();
 			NativeArray<int> recording = laneBuffer.m_Tlm.m_Recording;
 			recording[0] = 0;
 			if (isTemp || sourceBuffer.Length == 0 || targetBuffer.Length == 0)
 			{
+				return;
+			}
+			// A road with a center turn lane meets here: TlmApplyCenter sees every group.
+			if (laneBuffer.m_Tlm.m_Centers.Length != 0)
+			{
+				recording[0] = 1;
+				return;
+			}
+			if (TlmHasHighwayRules(owner, laneBuffer))
+			{
+				recording[0] = 1;
 				return;
 			}
 			bool flag = m_TlmConnectors.TryGetBuffer(owner, out var bufferData) && bufferData.Length != 0 && m_TlmCity.IsOn(Feature.LaneConnectors);
@@ -356,7 +437,7 @@ public partial class CustomLaneSystem
 				}
 			}
 			// No lane of the group has arrows or connectors, or the loop above had returned.
-			if (TlmTurningLanes(sourceBuffer, targetBuffer, intersectionFlags))
+			if (TlmTurningLanes(laneBuffer.m_Tlm.m_Centers, sourceBuffer, targetBuffer, intersectionFlags))
 			{
 				recording[0] = 1;
 			}
@@ -403,9 +484,11 @@ public partial class CustomLaneSystem
 
 		/// <summary>The directions in which a road leaves the junction for this source group
 		/// (ArrowDirection bits; U-turns do not count), and how many car lanes the group has:
-		/// what LaneArrowUtils.Collect works out for the tool, with the test TlmApplyArrows uses.</summary>
-		private byte TlmAvailable(NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, out int laneCount)
+		/// what LaneArrowUtils.Collect works out for the tool, with the test TlmApplyArrows uses.
+		/// The turns a center turn lane beside the group makes for it are left out.</summary>
+		private byte TlmAvailable(NativeList<TlmCenterLane> centers, NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, out int laneCount)
 		{
+			bool flag2 = sourceBuffer.Length != 0 && TlmTurnsTakenBy(centers, sourceBuffer[0]) >= 0;
 			float3 float5 = default;
 			float2 float6 = default;
 			laneCount = 0;
@@ -455,7 +538,7 @@ public partial class CustomLaneSystem
 					bool gentle;
 					bool uturn;
 					bool flag = NetUtils.IsTurn(float5.xz, float6, float7.xz, math.normalizesafe(float8), out right, out gentle, out uturn);
-					if (!uturn)
+					if (!uturn && !(flag2 && flag && !gentle && right == m_LeftHandTraffic))
 					{
 						b |= (byte)((!flag) ? 2 : (right ? 4 : 1));
 					}
@@ -470,7 +553,7 @@ public partial class CustomLaneSystem
 		/// highway rules (splits and merges there are no turns), and LaneArrowUtils has a
 		/// layout for its lanes and directions. The caller has made sure that no lane of the
 		/// group has arrows or connectors of the player's.</summary>
-		private bool TlmTurningLanes(NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, CompositionFlags intersectionFlags)
+		private bool TlmTurningLanes(NativeList<TlmCenterLane> centers, NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, CompositionFlags intersectionFlags)
 		{
 			if (!m_TlmCity.IsSet(PolicyId.DedicatedTurningLanes) || !TlmIsJunction(intersectionFlags) || sourceBuffer.Length < 2 || sourceBuffer.Length > 32)
 			{
@@ -481,7 +564,7 @@ public partial class CustomLaneSystem
 				return false;
 			}
 			int laneCount;
-			byte available = TlmAvailable(sourceBuffer, targetBuffer, out laneCount);
+			byte available = TlmAvailable(centers, sourceBuffer, targetBuffer, out laneCount);
 			return LaneArrowUtils.FirstLayoutArrow(laneCount, (ArrowDirection)available, m_LeftHandTraffic, 0) != ArrowDirection.None;
 		}
 
@@ -529,8 +612,9 @@ public partial class CustomLaneSystem
 		/// nearest lane of the opposite carriageway, when none is left. Carriageways straight
 		/// ahead, with the lane-change rule: every connection gets a sibling to the lane on
 		/// either side of its target, marked unsafe and merging like the game's own splits, so
-		/// vehicles prefer to stay in lane. Lanes with connectors take no part.</summary>
-		private void TlmApplyRules(NativeList<TlmPendingLane> pending, NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, DynamicBuffer<LaneConnector> connectors, bool hasConnectors, JunctionRuleFlags rules, RoadTypes roadPassThrough, CompositionFlags intersectionFlags, int yield)
+		/// vehicles prefer to stay in lane. Lanes with connectors take no part, and nothing is led
+		/// into a center turn lane.</summary>
+		private void TlmApplyRules(NativeList<TlmCenterLane> centers, NativeList<TlmPendingLane> pending, NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, DynamicBuffer<LaneConnector> connectors, bool hasConnectors, JunctionRuleFlags rules, RoadTypes roadPassThrough, CompositionFlags intersectionFlags, int yield)
 		{
 			int length = sourceBuffer.Length;
 			if (length > 32)
@@ -584,7 +668,7 @@ public partial class CustomLaneSystem
 						num4++;
 					}
 				}
-				if (num4 != 0)
+				if (num4 != 0 && !TlmIsCenterAt(centers, targetBuffer[num3]))
 				{
 					float7 /= (float)num4;
 					bool right;
@@ -728,8 +812,9 @@ public partial class CustomLaneSystem
 		/// led there and which lanes the arrows want there. Where the two differ, the recorded
 		/// connections of car lanes to that carriageway are replaced by a left-to-right pairing
 		/// of the wanted lanes with its lanes. Lanes with connectors take no part. U-turns are
-		/// only ever taken away, never added.</summary>
-		private void TlmApplyArrows(NativeList<TlmPendingLane> pending, NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, DynamicBuffer<LaneConnector> connectors, bool hasConnectors, DynamicBuffer<LaneArrow> arrows, bool policy, RoadTypes roadPassThrough, CompositionFlags intersectionFlags, int yield, out int closed)
+		/// only ever taken away, never added. Nothing is led into a center turn lane, and a turn
+		/// left to one goes from the lanes whose arrows, set by the player, do not show it.</summary>
+		private void TlmApplyArrows(NativeList<TlmCenterLane> centers, NativeList<TlmPendingLane> pending, NativeList<ConnectPosition> sourceBuffer, NativeList<ConnectPosition> targetBuffer, DynamicBuffer<LaneConnector> connectors, bool hasConnectors, DynamicBuffer<LaneArrow> arrows, bool policy, RoadTypes roadPassThrough, CompositionFlags intersectionFlags, int yield, out int closed)
 		{
 			// Left (1) or right (4) when the arrows leave no lane into a carriageway on that
 			// side that the game led lanes into: TlmMarkClosed.
@@ -745,7 +830,7 @@ public partial class CustomLaneSystem
 			byte available = 0;
 			if (policy)
 			{
-				available = TlmAvailable(sourceBuffer, targetBuffer, out laneCount);
+				available = TlmAvailable(centers, sourceBuffer, targetBuffer, out laneCount);
 			}
 			int num16 = 0;
 			NativeArray<byte> nativeArray = new NativeArray<byte>(length, Allocator.Temp);
@@ -801,7 +886,7 @@ public partial class CustomLaneSystem
 						num4++;
 					}
 				}
-				if (num4 != 0)
+				if (num4 != 0 && !TlmIsCenterAt(centers, targetBuffer[num3]))
 				{
 					float7 /= (float)num4;
 					bool right;
@@ -838,6 +923,14 @@ public partial class CustomLaneSystem
 					if (num6 == 0 && num5 != 0 && flag2 && !uturn)
 					{
 						closed |= b;
+					}
+					for (int num17 = pending.Length - 1; num17 >= 0 && !policy; num17--)
+					{
+						TlmPendingLane tlmPendingLane3 = pending[num17];
+						if (tlmPendingLane3.m_IsLastResort && tlmPendingLane3.m_Target.m_GroupIndex == groupIndex && (num & (1u << tlmPendingLane3.m_SourceIndex)) != 0 && nativeArray[tlmPendingLane3.m_SourceIndex] != 0 && (nativeArray[tlmPendingLane3.m_SourceIndex] & b) == 0)
+						{
+							pending.RemoveAtSwapBack(num17);
+						}
 					}
 					if (num6 != num5)
 					{
@@ -959,6 +1052,8 @@ public partial class CustomLaneSystem
 			}
 			recording[0] = 0;
 			NativeList<TlmPendingLane> pending = laneBuffer.m_Tlm.m_Pending;
+			NativeList<TlmCenterLane> centers = laneBuffer.m_Tlm.m_Centers;
+			NativeList<TlmPendingLane> removed = laneBuffer.m_Tlm.m_Removed;
 			bool flag6 = m_TlmConnectors.TryGetBuffer(owner, out var connectors) && m_TlmCity.IsOn(Feature.LaneConnectors);
 			bool flag7 = m_TlmArrows.TryGetBuffer(owner, out var bufferData);
 
@@ -968,8 +1063,16 @@ public partial class CustomLaneSystem
 				TlmPendingLane value = pending[num];
 				value.m_SourceIndex = TlmIndexOf(sourceBuffer, value.m_Source);
 				value.m_TargetIndex = TlmIndexOf(targetBuffer, value.m_Target);
-				if (value.m_SourceIndex < 0 || value.m_TargetIndex < 0 || (flag6 && TlmHasConnectors(connectors, value.m_Source)))
+				if (value.m_SourceIndex < 0 || value.m_TargetIndex < 0)
 				{
+					pending.RemoveAtSwapBack(num);
+				}
+				else if (flag6 && TlmHasConnectors(connectors, value.m_Source))
+				{
+					if (m_TlmEmergencyLanes)
+					{
+						removed.Add(in value);
+					}
 					pending.RemoveAtSwapBack(num);
 				}
 				else
@@ -978,8 +1081,25 @@ public partial class CustomLaneSystem
 				}
 			}
 
+			// A center turn lane, before everything the player set or a policy asks for.
+			TlmApplyCenter(centers, pending, sourceBuffer);
+
+			// The highway lane rules, before what the player set on single lanes.
+			if (TlmHasHighwayRules(owner, laneBuffer))
+			{
+				TlmApplyHighway(laneBuffer.m_Tlm.m_HighwaySources, pending, sourceBuffer, targetBuffer, connectors, flag6, roadPassThrough, intersectionFlags, yield);
+			}
+
+			// For emergency vehicles: with what the connectors took away, everything the arrows
+			// can take away below. What is still there in the end is left out again.
+			if (m_TlmEmergencyLanes)
+			{
+				TlmApplyCenter(centers, removed, sourceBuffer);
+				removed.AddRange(pending.AsArray());
+			}
+
 			// The turning-lane policy, for a group in which the player has set nothing.
-			bool flag8 = TlmTurningLanes(sourceBuffer, targetBuffer, intersectionFlags);
+			bool flag8 = TlmTurningLanes(centers, sourceBuffer, targetBuffer, intersectionFlags);
 			for (int num7 = 0; num7 < sourceBuffer.Length && flag8; num7++)
 			{
 				ConnectPosition source = sourceBuffer[num7];
@@ -988,9 +1108,12 @@ public partial class CustomLaneSystem
 			int closed = 0;
 			if (flag7 || flag8)
 			{
-				TlmApplyArrows(pending, sourceBuffer, targetBuffer, connectors, flag6, bufferData, flag8, roadPassThrough, intersectionFlags, yield, out closed);
+				TlmApplyArrows(centers, pending, sourceBuffer, targetBuffer, connectors, flag6, bufferData, flag8, roadPassThrough, intersectionFlags, yield, out closed);
 			}
-			if (m_TlmCity.IsOn(Feature.JunctionRestrictions))
+			bool uTurnBanned = false;
+			// The lane rules are for the road's through lanes; what a center turn lane leads
+			// into is settled.
+			if (m_TlmCity.IsOn(Feature.JunctionRestrictions) && !TlmIsCenterAt(centers, sourceBuffer[0]))
 			{
 				JunctionRuleFlags flags = JunctionRuleFlags.None;
 				if (m_TlmRules.TryGetBuffer(owner, out var bufferData4))
@@ -998,9 +1121,10 @@ public partial class CustomLaneSystem
 					flags = TlmRulesOf(bufferData4, sourceBuffer[0]);
 				}
 				JunctionRuleFlags junctionRuleFlags = TlmLaneRules(flags, intersectionFlags);
+				uTurnBanned = (junctionRuleFlags & JunctionRuleFlags.BanUTurn) != 0;
 				if (junctionRuleFlags != JunctionRuleFlags.None)
 				{
-					TlmApplyRules(pending, sourceBuffer, targetBuffer, connectors, flag6, junctionRuleFlags, roadPassThrough, intersectionFlags, yield);
+					TlmApplyRules(centers, pending, sourceBuffer, targetBuffer, connectors, flag6, junctionRuleFlags, roadPassThrough, intersectionFlags, yield);
 				}
 			}
 
@@ -1053,6 +1177,7 @@ public partial class CustomLaneSystem
 			{
 				TlmMarkClosed(pending, closed);
 			}
+			TlmKeepRemoved(removed, pending, uTurnBanned);
 
 			// The game added to these counters while its calls were being recorded; they are
 			// set again below from what is really created.
@@ -1084,6 +1209,7 @@ public partial class CustomLaneSystem
 					{
 						break;
 					}
+					TlmCloseTrack(owner, ref value4.m_Source, ref value4.m_Target, isTemp);
 					float curviness = -1f;
 					bool isSkipped = false;
 					if (CreateNodeLaneVanilla(jobIndex, ref nodeLaneIndex, ref random, ref curviness, ref isSkipped, owner, laneBuffer, middleConnections, value4.m_Source, value4.m_Target, value4.m_IntersectionFlags, group, ++num3, value4.m_IsUnsafe, value4.m_IsForbidden, isTemp, trackOnly: false, value4.m_Yield, ownerTemp, value4.m_IsTurn, value4.m_IsRight, value4.m_IsGentle, value4.m_IsUTurn, isRoundabout: false, value4.m_IsLeftLimit, value4.m_IsRightLimit, value4.m_IsMergeLeft, value4.m_IsMergeRight, fixedTangents: false, value4.m_RoadPassThrough))
@@ -1122,6 +1248,7 @@ public partial class CustomLaneSystem
 					if (flag2)
 					{
 						value5.m_SkippedCount = 1;
+						TlmForgetRemoved(removed, group);
 					}
 					else if (flag3 && !flag)
 					{

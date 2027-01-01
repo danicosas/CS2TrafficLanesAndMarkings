@@ -11,10 +11,11 @@ using TrafficLanesMarkings.Geometry;
 namespace TrafficLanesMarkings.Utilities
 {
     /// <summary>Named settings for a line, or for a fill, kept in the template file
-    /// (<see cref="MarkingTemplateFile"/>). A line template holds a line style and a curvature
-    /// (MarkingLine.style and curvature). A fill template holds a fill style and a fill kind,
-    /// and for stripes, grid and chevron also the line style, angle and spacing
-    /// (MarkingArea.styleId, fillKind, fillLineStyle, fillAngleDeg, fillSpacingM). A line
+    /// (<see cref="MarkingTemplateFile"/>). A line template holds a line style, a curvature and
+    /// the line's colour, width and settings (MarkingLine.style, curvature and look). A fill template holds a fill style and a fill kind,
+    /// for stripes, grid and chevron also the line style, angle and spacing
+    /// (MarkingArea.styleId, fillKind, fillLineStyle, fillAngleDeg, fillSpacingM), and for a raised
+    /// island its surface, height, kerb width and corner radius. A line
     /// template and a fill template may have the same name.</summary>
     public sealed class MarkingTemplate
     {
@@ -24,17 +25,26 @@ namespace TrafficLanesMarkings.Utilities
         // A line template.
         public int style;
         public float curvature;
+        public MarkingLineLook look;
 
-        // A fill template. The last three count for stripes, grid and chevron only.
+        // A fill template. The three after the kind count for stripes, grid and chevron only, the last
+        // four for a raised island.
         public int styleId;
         public MarkingFillKind fillKind;
         public int fillLineStyle = (int)MarkingStyle.Solid;
         public float fillAngleDeg = MarkingArea.kDefaultFillAngleDeg;
         public float fillSpacingM = MarkingArea.kDefaultFillSpacingM;
+        public IslandSurface islandSurface;
+        public float islandHeightM = MarkingArea.kDefaultIslandHeightM;
+        public float kerbWidthM = MarkingArea.kDefaultKerbWidthM;
+        public float cornerRadiusM = MarkingArea.kDefaultCornerRadiusM;
 
         /// <summary>A fill painted with lines: the template then holds their style, angle
         /// and spacing too.</summary>
-        public bool IsLineFill => isFill && fillKind != MarkingFillKind.Surface;
+        public bool IsLineFill => isFill && fillKind != MarkingFillKind.Surface && fillKind != MarkingFillKind.Island;
+
+        /// <summary>A raised island: the template then holds its settings too.</summary>
+        public bool IsIsland => isFill && fillKind == MarkingFillKind.Island;
 
         /// <summary>The same settings under another name.</summary>
         public MarkingTemplate Renamed(string to)
@@ -56,12 +66,21 @@ namespace TrafficLanesMarkings.Utilities
     /// (<see cref="MarkingPresetFile.TryCleanName"/>).
     ///   TLM marking templates / version N
     ///   line style curvature NAME
+    ///   lineof style curvature LOOK NAME             version 2: a line with a colour, a width or
+    ///                                                settings of its own (LineLooks.ToText)
     ///   fill style 0 NAME                            a surface fill
     ///   fill style kind lineStyle angle spacing NAME kind 1 stripes, 2 grid, 3 chevron
+    ///   fill style 4 surface height kerb radius NAME version 3: a raised island, its surface an
+    ///                                                IslandSurface, the rest in metres
+    /// Without islands and a lineof the file is written as version 1, without islands as version 2,
+    /// which the versions of the mod before them read.
     /// </summary>
     public static class MarkingTemplateFile
     {
-        public const int kFileVersion = 1;
+        public const int kFileVersion = 3;
+        // The highest version without raised islands, and without looks.
+        private const int kVersionWithoutIslands = 2;
+        private const int kVersionWithoutLooks = 1;
         private const string kHeader = "TLM marking templates";
 
         /// <summary>In the mod's own folder under the game's user data path, next to the
@@ -76,13 +95,16 @@ namespace TrafficLanesMarkings.Utilities
         {
             var text = new StringBuilder();
             text.Append(kHeader).Append('\n');
-            text.Append("version ").Append(N(kFileVersion)).Append('\n');
+            int version = templates.Exists(t => t.IsIsland) ? kFileVersion
+                : templates.Exists(t => !t.look.IsDefault) ? kVersionWithoutIslands : kVersionWithoutLooks;
+            text.Append("version ").Append(N(version)).Append('\n');
             for (int i = 0; i < templates.Count; i++)
             {
                 MarkingTemplate template = templates[i];
                 if (!template.isFill)
                 {
-                    text.Append("line ").Append(N(template.style)).Append(' ').Append(F(template.curvature));
+                    text.Append(template.look.IsDefault ? "line " : "lineof ").Append(N(template.style)).Append(' ').Append(F(template.curvature));
+                    if (!template.look.IsDefault) text.Append(' ').Append(LineLooks.ToText(template.look));
                 }
                 else
                 {
@@ -91,6 +113,11 @@ namespace TrafficLanesMarkings.Utilities
                     {
                         text.Append(' ').Append(N(template.fillLineStyle)).Append(' ').Append(F(template.fillAngleDeg))
                             .Append(' ').Append(F(template.fillSpacingM));
+                    }
+                    if (template.IsIsland)
+                    {
+                        text.Append(' ').Append(N((int)template.islandSurface)).Append(' ').Append(F(template.islandHeightM))
+                            .Append(' ').Append(F(template.kerbWidthM)).Append(' ').Append(F(template.cornerRadiusM));
                     }
                 }
                 text.Append(' ').Append(template.name).Append('\n');
@@ -123,18 +150,21 @@ namespace TrafficLanesMarkings.Utilities
         {
             int at = 0;
             var template = new MarkingTemplate();
-            switch (Next(line, ref at))
+            string kindOfRecord = Next(line, ref at);
+            switch (kindOfRecord)
             {
                 case "line":
+                case "lineof":
                     template.style = I(Next(line, ref at));
                     template.curvature = math.clamp(P(Next(line, ref at)), 0f, MarkingCurveBuilder.kMaxPullFactor);
+                    if (kindOfRecord == "lineof") template.look = LineLooks.Parse(Next(line, ref at));
                     break;
                 case "fill":
                     template.isFill = true;
                     template.styleId = I(Next(line, ref at));
                     int kind = I(Next(line, ref at));
                     // How many fields follow depends on the kind.
-                    if (kind < (int)MarkingFillKind.Surface || kind > (int)MarkingFillKind.Chevron) throw new FormatException();
+                    if (kind < (int)MarkingFillKind.Surface || kind > (int)MarkingFillKind.Island) throw new FormatException();
                     template.fillKind = (MarkingFillKind)kind;
                     if (template.IsLineFill)
                     {
@@ -142,6 +172,15 @@ namespace TrafficLanesMarkings.Utilities
                         // The limits of the panel's fields (TLMUISystem.OnSetAreaFillAngle, OnSetAreaFillSpacing).
                         template.fillAngleDeg = math.clamp(P(Next(line, ref at)), 10f, 170f);
                         template.fillSpacingM = math.clamp(P(Next(line, ref at)), MarkingArea.kMinFillSpacingM, MarkingArea.kMaxFillSpacingM);
+                    }
+                    if (template.IsIsland)
+                    {
+                        var island = new MarkingArea();
+                        island.SetIsland((IslandSurface)math.clamp(I(Next(line, ref at)), 0, byte.MaxValue), P(Next(line, ref at)), P(Next(line, ref at)), P(Next(line, ref at)));
+                        template.islandSurface = island.islandSurface;
+                        template.islandHeightM = island.islandHeightM;
+                        template.kerbWidthM = island.kerbWidthM;
+                        template.cornerRadiusM = island.cornerRadiusM;
                     }
                     break;
                 default:

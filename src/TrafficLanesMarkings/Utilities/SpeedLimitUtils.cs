@@ -249,6 +249,47 @@ namespace TrafficLanesMarkings.Utilities
             if (((flags.m_Left | flags.m_Right) & CompositionFlags.Side.Lowered) != 0) underground = true;
         }
 
+        /// <summary>Whether the raycast of the underground view reaches the road or track, or one that
+        /// meets at the junction.</summary>
+        public static bool IsUnderground(EntityManager em, Entity net)
+        {
+            bool underground;
+            if (!em.HasBuffer<ConnectedEdge>(net))
+            {
+                GetLayer(em, net, out underground, out _);
+                return underground;
+            }
+            var edges = em.GetBuffer<ConnectedEdge>(net, isReadOnly: true);
+            for (int i = 0; i < edges.Length; i++)
+            {
+                GetLayer(em, edges[i].m_Edge, out underground, out _);
+                if (underground) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Whether the road or track, or every one that begins or ends at the junction, lies
+        /// in a tunnel, which the game draws only where tunnels are shown.</summary>
+        public static bool IsInTunnel(EntityManager em, Entity net)
+        {
+            bool overground;
+            if (!em.HasBuffer<ConnectedEdge>(net))
+            {
+                GetLayer(em, net, out _, out overground);
+                return !overground;
+            }
+            bool inTunnel = false;
+            var edges = em.GetBuffer<ConnectedEdge>(net, isReadOnly: true);
+            for (int i = 0; i < edges.Length; i++)
+            {
+                if (!LaneConnectorUtils.EdgeMeetsNode(em, net, edges[i].m_Edge)) continue;
+                GetLayer(em, edges[i].m_Edge, out _, out overground);
+                if (overground) return false;
+                inTunnel = true;
+            }
+            return inTunnel;
+        }
+
         /// <summary>Sets one limit for every lane of the edge and drops single-lane limits;
         /// <paramref name="speed"/> null gives the edge back to the road's own speed. Returns
         /// false when nothing changed.</summary>
@@ -354,23 +395,10 @@ namespace TrafficLanesMarkings.Utilities
         private static void Walk(EntityManager em, Entity edge, Entity node, List<RouteEdge> route)
         {
             bool flipped = false;
-            Entity prefab = em.GetComponentData<PrefabRef>(edge).m_Prefab;
             while (route.Count < kRouteMaxEdges)
             {
-                if (!em.HasBuffer<ConnectedEdge>(node)) return;
-                var connected = em.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
-                Entity next = Entity.Null;
-                int others = 0;
-                for (int i = 0; i < connected.Length; i++)
-                {
-                    Entity other = connected[i].m_Edge;
-                    if (other == edge || !IsEligible(em, other)) continue;
-                    var otherEnds = em.GetComponentData<Edge>(other);
-                    if (otherEnds.m_Start != node && otherEnds.m_End != node) continue;
-                    others++;
-                    next = other;
-                }
-                if (others != 1 || em.GetComponentData<PrefabRef>(next).m_Prefab != prefab) return;
+                Entity next = Continuation(em, edge, node);
+                if (next == Entity.Null) return;
                 for (int i = 0; i < route.Count; i++)
                 {
                     if (route[i].edge == next) return;
@@ -384,6 +412,27 @@ namespace TrafficLanesMarkings.Utilities
                 node = to.m_Start == node ? to.m_End : to.m_Start;
                 edge = next;
             }
+        }
+
+        /// <summary>The road the edge simply continues in beyond its end at <paramref name="node"/>:
+        /// of the same type, and the only other one there. Entity.Null at a junction, a dead end
+        /// or a change of road type.</summary>
+        public static Entity Continuation(EntityManager em, Entity edge, Entity node)
+        {
+            if (!em.HasBuffer<ConnectedEdge>(node)) return Entity.Null;
+            var connected = em.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
+            Entity next = Entity.Null;
+            int others = 0;
+            for (int i = 0; i < connected.Length; i++)
+            {
+                Entity other = connected[i].m_Edge;
+                if (other == edge || !IsEligible(em, other)) continue;
+                var otherEnds = em.GetComponentData<Edge>(other);
+                if (otherEnds.m_Start != node && otherEnds.m_End != node) continue;
+                others++;
+                next = other;
+            }
+            return others == 1 && em.GetComponentData<PrefabRef>(next).m_Prefab == em.GetComponentData<PrefabRef>(edge).m_Prefab ? next : Entity.Null;
         }
 
         /// <summary>The whole named street the edge belongs to, as the game joins roads of

@@ -9,7 +9,7 @@ namespace TrafficLanesMarkings.Diagnostics
 {
     // One-shot survey for area fills. The first update logs area shader availability, the
     // vanilla SurfacePrefabs with their RenderedArea settings and the DecalLayers values. About
-    // ten seconds later it logs mod-loaded surfaces (G87 and others) and NetLane meshes, then
+    // ten seconds later it logs all surfaces again, with those of mods, and NetLane meshes, then
     // disables itself.
     public partial class AreasPrototypeSystem : GameSystemBase
     {
@@ -18,7 +18,7 @@ namespace TrafficLanesMarkings.Diagnostics
         private PrefabSystem _prefabSystem;
         private bool _done;
         private int _ticksSinceFirstProbe;
-        private bool _g87Probed;
+        private bool _secondPassDone;
 
         protected override void OnCreate()
         {
@@ -39,34 +39,15 @@ namespace TrafficLanesMarkings.Diagnostics
                 return;
             }
 
-            // ~10 s at 60 fps, so deferred mod asset loading (ExtraAssetsImporter, G87) has finished.
+            // ~10 s at 60 fps, so deferred mod asset loading (ExtraAssetsImporter) has finished.
             _ticksSinceFirstProbe++;
-            if (_g87Probed || _ticksSinceFirstProbe < 600) return;
-            _g87Probed = true;
-            log.Info("[AreasPrototype] === second pass: G87 + mod asset survey ===");
-            ProbeAllPrefabsByNameSubstring("G87");
-            ProbeAllPrefabsByNameSubstring("g87");
+            if (_secondPassDone || _ticksSinceFirstProbe < 600) return;
+            _secondPassDone = true;
+            log.Info("[AreasPrototype] === second pass: mod asset survey ===");
             ProbeSurfacePrefabCountAgain();
             ProbeNetLaneGeometry();
             log.Info("[AreasPrototype] === second pass done — disabling ===");
             Enabled = false;
-        }
-
-        private void ProbeAllPrefabsByNameSubstring(string substr)
-        {
-            // Scans every prefab entity; expensive, but it runs once.
-            var query = GetEntityQuery(ComponentType.ReadOnly<PrefabData>());
-            using var ents = query.ToEntityArray(Allocator.Temp);
-            int hits = 0;
-            for (int i = 0; i < ents.Length; i++)
-            {
-                if (!_prefabSystem.TryGetPrefab<PrefabBase>(ents[i], out var pb) || pb == null) continue;
-                if (!pb.name.Contains(substr)) continue;
-                hits++;
-                if (hits <= 60)
-                    log.Info($"[AreasPrototype]   G87? [{i}] type={pb.GetType().Name} name={pb.name}");
-            }
-            log.Info($"[AreasPrototype] substring '{substr}': {hits} matching prefab(s) found");
         }
 
         private void ProbeSurfacePrefabCountAgain()

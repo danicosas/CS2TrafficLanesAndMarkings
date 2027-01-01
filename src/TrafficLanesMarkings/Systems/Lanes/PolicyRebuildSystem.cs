@@ -29,6 +29,12 @@ namespace TrafficLanesMarkings.Systems.Lanes
     ///     chose (TrafficLightChoiceSystem takes them away during the rebuild). Switched on:
     ///     the junctions that system marked give their flag back.
     ///   - Turn on red: nothing to rebuild, TurnOnRedSystem reads the policy every step.
+    ///   - Fixed lanes where highways split and merge: junctions of highways only
+    ///     (JunctionRuleUtils.IsHighwayJunction).
+    ///   - Emergency vehicles ignore lane connectors: where connectors or arrows can have taken a
+    ///     connection away, so junctions that have either, and every junction while the
+    ///     turning-lane policy puts arrows on the others. Goes by whether the lanes are built
+    ///     (CustomLaneSystem.EmergencyLanesOn), which another mod can keep from happening.
     ///
     /// Modification1, so what is tagged is rebuilt in the same frame; a limited number of
     /// junctions per frame. Watches CitySettingsSystem.Version; values that come with a load
@@ -52,6 +58,10 @@ namespace TrafficLanesMarkings.Systems.Lanes
             DefaultLights,
             /// <summary>Undo the automatic-lights policy's flag.</summary>
             PolicyOffMark,
+            /// <summary>Rebuild if only highways meet there.</summary>
+            HighwayJunction,
+            /// <summary>Rebuild: lane connectors or lane arrows.</summary>
+            LaneRules,
         }
 
         private struct Item
@@ -63,24 +73,26 @@ namespace TrafficLanesMarkings.Systems.Lanes
         private static readonly PolicyId[] kWatched =
         {
             PolicyId.DedicatedTurningLanes, PolicyId.PrioritySignsAtLights, PolicyId.UTurns, PolicyId.LaneChange,
-            PolicyId.TurnOnRedNear, PolicyId.TurnOnRedFar, PolicyId.AutoTrafficLights,
+            PolicyId.TurnOnRedNear, PolicyId.TurnOnRedFar, PolicyId.AutoTrafficLights, PolicyId.HighwayLaneRules,
         };
 
         private EntityQuery _nodeQuery;
         private EntityQuery _signedLightsQuery;
         private EntityQuery _lightsQuery;
         private EntityQuery _choiceQuery;
+        private EntityQuery _laneRulesQuery;
 
         private int _seenVersion;
         private int _seenGeneration;
         private readonly int[] _seenValues = new int[kWatched.Length];
         private bool _seenRestrictionsOn = true;
+        private bool _seenEmergencyLanes;
 
         private readonly List<Item> _work = new List<Item>();
         private int _cursor;
         private int _rebuilt;
         // What the running pass covers, so a change that arrives meanwhile can start it over.
-        private bool _junctions, _signedLights, _defaultLights, _policyOffMarks;
+        private bool _junctions, _signedLights, _defaultLights, _policyOffMarks, _highwayJunctions, _laneRules;
 
         protected override void OnCreate()
         {
@@ -89,6 +101,12 @@ namespace TrafficLanesMarkings.Systems.Lanes
             _signedLightsQuery = NodeQuery(ComponentType.ReadOnly<PrioritySign>(), ComponentType.ReadOnly<TrafficLights>());
             _lightsQuery = NodeQuery(ComponentType.ReadOnly<TrafficLights>());
             _choiceQuery = NodeQuery(ComponentType.ReadOnly<TrafficLightChoice>());
+            _laneRulesQuery = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<Node>(), ComponentType.ReadOnly<ConnectedEdge>() },
+                Any = new[] { ComponentType.ReadOnly<LaneConnector>(), ComponentType.ReadOnly<LaneArrow>() },
+                None = new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() },
+            });
         }
 
         private EntityQuery NodeQuery(params ComponentType[] with)
@@ -114,13 +132,13 @@ namespace TrafficLanesMarkings.Systems.Lanes
             _work.Clear();
             _cursor = 0;
             _rebuilt = 0;
-            _junctions = _signedLights = _defaultLights = _policyOffMarks = false;
+            _junctions = _signedLights = _defaultLights = _policyOffMarks = _highwayJunctions = _laneRules = false;
         }
 
         protected override void OnUpdate()
         {
             int version = CitySettingsSystem.Version;
-            if (version != _seenVersion)
+            if (version != _seenVersion || CustomLaneSystem.EmergencyLanesOn != _seenEmergencyLanes)
             {
                 _seenVersion = version;
                 Compare();
@@ -135,7 +153,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
             bool loaded = CitySettingsSystem.Generation != _seenGeneration;
             _seenGeneration = CitySettingsSystem.Generation;
 
-            bool junctions = false, signedLights = false, defaultLights = false, policyOffMarks = false;
+            bool junctions = false, signedLights = false, defaultLights = false, policyOffMarks = false, highwayJunctions = false;
             for (int i = 0; i < kWatched.Length; i++)
             {
                 int value = settings.Get(kWatched[i]);
@@ -148,6 +166,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
                     case PolicyId.UTurns:
                     case PolicyId.LaneChange: junctions |= restrictionsOn; break;
                     case PolicyId.PrioritySignsAtLights: signedLights = true; break;
+                    case PolicyId.HighwayLaneRules: highwayJunctions = true; break;
                     case PolicyId.AutoTrafficLights:
                         if (value != 0) policyOffMarks = true;
                         else defaultLights = true;
@@ -159,17 +178,27 @@ namespace TrafficLanesMarkings.Systems.Lanes
                 _seenRestrictionsOn = restrictionsOn;
                 junctions |= settings.Get(PolicyId.UTurns) != 0 || settings.IsSet(PolicyId.LaneChange);
             }
+            bool emergencyLanes = CustomLaneSystem.EmergencyLanesOn;
+            bool laneRules = emergencyLanes != _seenEmergencyLanes;
+            _seenEmergencyLanes = emergencyLanes;
             if (loaded)
             {
                 Stop();
-                return;
+                // Saved with lanes for emergency vehicles, and nothing closes them to others in
+                // this session.
+                if (emergencyLanes || !settings.IsSet(PolicyId.EmergencyIgnoreConnectors)) return;
+                junctions = signedLights = defaultLights = policyOffMarks = highwayJunctions = false;
+                laneRules = true;
             }
-            if (!junctions && !signedLights && !defaultLights && !policyOffMarks) return;
+            junctions |= laneRules && settings.IsSet(PolicyId.DedicatedTurningLanes);
+            if (!junctions && !signedLights && !defaultLights && !policyOffMarks && !highwayJunctions && !laneRules) return;
 
             // One pass for everything asked for so far. Lights by default and the marks of
             // the policy are two sides of one switch: the latest position counts.
             junctions |= _junctions;
             signedLights |= _signedLights;
+            highwayJunctions |= _highwayJunctions;
+            laneRules |= _laneRules;
             if (!defaultLights && !policyOffMarks)
             {
                 defaultLights = _defaultLights;
@@ -180,11 +209,15 @@ namespace TrafficLanesMarkings.Systems.Lanes
             _signedLights = signedLights;
             _defaultLights = defaultLights;
             _policyOffMarks = policyOffMarks;
+            _highwayJunctions = highwayJunctions;
+            _laneRules = laneRules;
             if (junctions) Collect(_nodeQuery, Work.Junction);
             if (signedLights) Collect(_signedLightsQuery, Work.SignedLights);
             if (defaultLights) Collect(_lightsQuery, Work.DefaultLights);
             if (policyOffMarks) Collect(_choiceQuery, Work.PolicyOffMark);
-            log.Info($"policy change: {_work.Count} junctions to look at (lanes {junctions}, signs at lights {signedLights}, lights off {defaultLights}, lights back {policyOffMarks})");
+            if (highwayJunctions) Collect(_nodeQuery, Work.HighwayJunction);
+            if (laneRules) Collect(_laneRulesQuery, Work.LaneRules);
+            log.Info($"policy change: {_work.Count} junctions to look at (lanes {junctions}, signs at lights {signedLights}, lights off {defaultLights}, lights back {policyOffMarks}, highways {highwayJunctions}, lane rules {laneRules})");
         }
 
         private void Collect(EntityQuery query, Work work)
@@ -220,6 +253,13 @@ namespace TrafficLanesMarkings.Systems.Lanes
                 case Work.Junction:
                     if (!JunctionRuleUtils.IsJunction(EntityManager, node)) return false;
                     break;
+                case Work.HighwayJunction:
+                    if (!JunctionRuleUtils.IsHighwayJunction(EntityManager, node)) return false;
+                    break;
+                case Work.LaneRules:
+                    // Rebuilt already in this pass.
+                    if (_junctions && JunctionRuleUtils.IsJunction(EntityManager, node)) return false;
+                    break;
                 case Work.SignedLights:
                     if (!EntityManager.HasComponent<TrafficLights>(node) || !EntityManager.HasBuffer<PrioritySign>(node)) return false;
                     break;
@@ -231,6 +271,11 @@ namespace TrafficLanesMarkings.Systems.Lanes
                     if (EntityManager.HasComponent<Upgraded>(node)
                         && (EntityManager.GetComponentData<Upgraded>(node).m_Flags.m_General & CompositionFlags.General.TrafficLights) != 0)
                         return false;
+                    if (TrafficLightUtils.IsProtected(EntityManager, node))
+                    {
+                        log.Info($"policy change: the lights at node {node.Index} stay: it has a manual or timed program");
+                        return false;
+                    }
                     break;
                 case Work.PolicyOffMark:
                     return TrafficLightUtils.ClearPolicyOff(EntityManager, node);

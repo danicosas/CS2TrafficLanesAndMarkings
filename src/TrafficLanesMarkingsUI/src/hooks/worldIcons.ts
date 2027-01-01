@@ -68,6 +68,24 @@ import signalProgramManualSrc from "../assets/signal-program-manual.svg";
 import signalProgramTimedSrc from "../assets/signal-program-timed.svg";
 import signalProgramRunningSrc from "../assets/signal-program-running.svg";
 import signalAutoSrc from "../assets/signal-auto.svg";
+import signalCrossingAutoSrc from "../assets/signal-crossing-auto.svg";
+import signalCrossingByHandSrc from "../assets/signal-crossing-by-hand.svg";
+import vehicle_car_discouragedSrc from "../assets/vehicle-car-discouraged.svg";
+import vehicle_truck_discouragedSrc from "../assets/vehicle-truck-discouraged.svg";
+import vehicle_bicycleSrc from "../assets/vehicle-bicycle.svg";
+import vehicle_bicycle_bannedSrc from "../assets/vehicle-bicycle-banned.svg";
+import signalBusFollowsSrc from "../assets/signal-bus-follows.svg";
+import signalBusOwnSrc from "../assets/signal-bus-own.svg";
+import signalTramFollowsSrc from "../assets/signal-tram-follows.svg";
+import signalTramOwnSrc from "../assets/signal-tram-own.svg";
+import signalTramSharedSrc from "../assets/signal-tram-shared.svg";
+import vehicle_private_streetSrc from "../assets/vehicle-private-street.svg";
+import vehicle_through_streetSrc from "../assets/vehicle-through-street.svg";
+import trainSignalGoSrc from "../assets/train-signal-go.svg";
+import trainSignalStopSrc from "../assets/train-signal-stop.svg";
+import trainSignalHeldSrc from "../assets/train-signal-held.svg";
+import enterBlockedOffSrc from "../assets/enter-blocked-off.svg";
+import enterBlockedOnSrc from "../assets/enter-blocked-on.svg";
 
 // The world icon layer: icons that TLM tools pin to places in the city (the traffic light
 // state of a junction, the crossing on each road entering it). C# projects every icon to the screen and publishes the
@@ -161,6 +179,24 @@ const ICONS: Record<number, string> = {
   65: signalProgramTimedSrc,
   66: signalProgramRunningSrc,
   67: signalAutoSrc,
+  68: signalCrossingAutoSrc,
+  69: signalCrossingByHandSrc,
+  70: vehicle_car_discouragedSrc,
+  71: vehicle_truck_discouragedSrc,
+  72: vehicle_bicycleSrc,
+  73: vehicle_bicycle_bannedSrc,
+  74: signalBusFollowsSrc,
+  75: signalBusOwnSrc,
+  76: signalTramFollowsSrc,
+  77: signalTramOwnSrc,
+  78: signalTramSharedSrc,
+  79: vehicle_private_streetSrc,
+  80: vehicle_through_streetSrc,
+  81: trainSignalGoSrc,
+  82: trainSignalStopSrc,
+  83: trainSignalHeldSrc,
+  84: enterBlockedOffSrc,
+  85: enterBlockedOnSrc,
 };
 
 // Icon size at scale 1, in rem (one game pixel at the player's UI scale). Matches

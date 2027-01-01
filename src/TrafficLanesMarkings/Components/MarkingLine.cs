@@ -25,10 +25,16 @@ namespace TrafficLanesMarkings.Components
         public int style;
 
         // Bezier control-point offset as a fraction of the chord (see MarkingCurveBuilder):
-        // 0 = straight, 0.4 = default arc, 0.55 ≈ quarter circle.
+        // 0 = straight, 0.4 = default arc, 0.55 ≈ quarter circle. Negative: bows as on a road
+        // that runs the other way.
         public float curvature;
 
-        private const int kVersion = 4;
+        // Colour, width and the settings of the style, for all parts of the line; what it does not
+        // have is as the style draws it.
+        public MarkingLineLook look;
+
+        // 5: look. 6: the objects of a line of objects, in the look.
+        private const int kVersion = 6;
 
         public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
         {
@@ -39,6 +45,8 @@ namespace TrafficLanesMarkings.Components
             writer.Write(targetGapIndex);
             writer.Write(style);
             writer.Write(curvature);
+            look.Write(writer);
+            look.WriteObjects(writer);
         }
 
         public void Deserialize<TReader>(TReader reader) where TReader : IReader
@@ -52,6 +60,9 @@ namespace TrafficLanesMarkings.Components
             // Version 3 lines have no curvature field and used this constant.
             if (version >= 4) reader.Read(out curvature);
             else curvature = MarkingCurveBuilder.kPullFactor;
+            look = default;
+            if (version >= 5) look.Read(reader);
+            if (version >= 6) look.ReadObjects(reader);
         }
     }
 }

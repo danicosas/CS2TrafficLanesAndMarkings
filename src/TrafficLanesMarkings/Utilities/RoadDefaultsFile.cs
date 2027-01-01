@@ -18,6 +18,7 @@ namespace TrafficLanesMarkings.Utilities
     /// A text file, one record per line, numbers in the invariant culture:
     ///   TLM road defaults / version N
     ///   roadtype, roadline                 as in <see cref="RoadTypeRecords"/>
+    ///   roadsection                        the same; a file with these is version 2
     /// Empty lines and lines that start with # are skipped after the first line. A line with a
     /// key this version does not know is ignored, in a file of a higher version too: the same
     /// file is meant to carry other defaults per road type later. A known key that cannot be

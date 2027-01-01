@@ -20,8 +20,9 @@ namespace TrafficLanesMarkings.Systems.Tool
 {
     /// <summary>
     /// Overlay of the marking tool: node rings, endpoint and corner dots, crossing markers,
-    /// hover and hidden-segment traces, the drag preview, and the area-mode contour. Idle unless
-    /// <see cref="MarkingNodeToolSystem"/> is the active tool. Everything is drawn through the
+    /// hover and hidden-segment traces, the drag preview, and the area-mode contour. Below
+    /// them, and also while <see cref="MarkingNodeToolSystem"/> is not the active tool, its persistent
+    /// overlay (MarkingOverlaySystem.Persistent.cs). Everything is drawn through the
     /// vanilla <see cref="OverlayRenderSystem"/>; colours and sizes live in
     /// <see cref="OverlayPalette"/>.
     ///
@@ -31,8 +32,6 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// </summary>
     public partial class MarkingOverlaySystem : GameSystemBase
     {
-        // Height above the terrain from which a marker counts as being on an elevated deck.
-        private const float kElevatedMinHeight = 0.75f;
         // Minimum squared distance for a preview line to the cursor to be worth drawing.
         private const float kMinPreviewLengthSq = 0.01f;
 
@@ -42,8 +41,8 @@ namespace TrafficLanesMarkings.Systems.Tool
         private TLMUISystem _uiSystem;
         private TerrainSystem _terrainSystem;
         private EntityQuery _nodesWithPairsQuery;
-        // Refreshed every update; DotStyle uses it to choose projected or absolute drawing.
-        private TerrainHeightData _heightData;
+        // Refreshed every update.
+        private OverlayHeight _height;
 
         // Per-frame scratch buffers, reused to avoid allocations.
         private readonly List<float3> _areaContourScratch = new List<float3>();
@@ -68,26 +67,17 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         protected override void OnUpdate()
         {
-            if (_toolSystem.activeTool != _tool) return;
+            bool active = _toolSystem.activeTool == _tool;
+            bool persistent = IsPersistent;
+            if (!active && !persistent) return;
 
-            _heightData = _terrainSystem.GetHeightData();
+            _height = new OverlayHeight(_terrainSystem);
             var buf = _overlayRenderSystem.GetBuffer(out JobHandle deps);
             // Drawing happens on the main thread, so jobs still writing to the buffer finish first.
             deps.Complete();
-            Draw(buf);
+            if (persistent) DrawChanged(buf, active);
+            if (active) Draw(buf);
             _overlayRenderSystem.AddBufferWriter(Dependency);
-        }
-
-        /// <summary>Style for a dot or ring at the given position. At ground level it is
-        /// <see cref="OverlayRenderSystem.StyleFlags.Projected"/>, so the marker follows terrain on
-        /// slopes. On elevated decks (bridges, ramps) projection would drop the marker to the
-        /// ground below, so those draw at the true 3D position.</summary>
-        private OverlayRenderSystem.StyleFlags DotStyle(float3 pos)
-        {
-            float ground = TerrainUtils.SampleHeight(ref _heightData, pos);
-            return pos.y - ground > kElevatedMinHeight
-                ? (OverlayRenderSystem.StyleFlags)0
-                : OverlayRenderSystem.StyleFlags.Projected;
         }
 
         private void Draw(OverlayRenderSystem.Buffer buf)
@@ -109,6 +99,10 @@ namespace TrafficLanesMarkings.Systems.Tool
                 return;
             }
 
+            // Symbol mode has no use for the dots.
+            DrawSymbols(buf, _tool.SelectedNode);
+            if (_tool.ToolState == MarkingToolState.PlacingSymbol) return;
+
             var endpoints = _tool.Endpoints;
             if (endpoints == null || endpoints.Count == 0)
                 return;
@@ -125,6 +119,7 @@ namespace TrafficLanesMarkings.Systems.Tool
 
             DrawCommittedLines(buf, node, endpoints);
             DrawDragPreview(buf, endpoints);
+            DrawDotDrag(buf, node, endpoints);
             DrawEndpointDots(buf, node, endpoints);
 
             // Corner anchors. Not clickable in line mode (only area mode uses them), so they are
@@ -248,7 +243,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             for (int i = 0; i < endpoints.Count; i++)
             {
                 var ep = endpoints[i];
-                if (i != sourceIdx && !ShowRoadDot(ep.position)) continue;
+                if (i != sourceIdx && i != hoverIdx && !ShowRoadDot(ep.position)) continue;
                 Color edgeColor = EdgeDotColor(ep.edge);
                 bool connected = _connectedScratch.Contains((ep.edge, ep.gapIndex));
                 Color fill;
@@ -413,12 +408,14 @@ namespace TrafficLanesMarkings.Systems.Tool
             for (int i = 0; i < nodes.Length; i++)
             {
                 var n = nodes[i];
-                if (n == excludeNode) continue;
-                if (!EntityManager.HasBuffer<MarkingLine>(n)) continue;
-                if (EntityManager.GetBuffer<MarkingLine>(n, isReadOnly: true).Length == 0) continue;
+                if (n == excludeNode || !TLMToolSystemBase.IsInView(EntityManager, n)) continue;
+                if (!HasLines(n)) continue;
                 DrawNodeRing(buf, n, kColNodeHasPairsRing, kNodeHasPairsDiameter, kNodeHasPairsOutlineWidth);
             }
         }
+
+        private bool HasLines(Entity node)
+            => EntityManager.HasBuffer<MarkingLine>(node) && EntityManager.GetBuffer<MarkingLine>(node, isReadOnly: true).Length > 0;
 
         private void DrawNodeRing(OverlayRenderSystem.Buffer buf, Entity node, Color ringColor, float diameter, float outlineWidth)
         {
@@ -428,14 +425,14 @@ namespace TrafficLanesMarkings.Systems.Tool
         }
 
         /// <summary>Flat circle at <paramref name="position"/>, projected onto the terrain unless
-        /// it sits on an elevated deck (see <see cref="DotStyle"/>).</summary>
+        /// it sits off the ground (see <see cref="OverlayHeight"/>).</summary>
         private void DrawDot(OverlayRenderSystem.Buffer buf, float3 position, float diameter, Color fill, Color outline, float outlineWidth)
         {
             buf.DrawCircle(
                 outlineColor: outline,
                 fillColor: fill,
                 outlineWidth: outlineWidth,
-                styleFlags: DotStyle(position),
+                styleFlags: _height.StyleAt(position),
                 direction: new float2(0f, 1f),
                 position: position,
                 diameter: diameter);

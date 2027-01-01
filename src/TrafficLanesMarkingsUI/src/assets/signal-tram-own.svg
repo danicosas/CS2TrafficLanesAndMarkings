@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Manual/Timed Traffic Lights: the trams on this road have lights of their own. Blue rim, tram and light. -->
+  <circle cx="24" cy="24" r="21.5" fill="#141a24" fill-opacity="0.92" stroke="#4aa3e9" stroke-width="3"/>
+  <g opacity="1">
+    <path d="M14 9.5 H24 M19 9.5 V13" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+    <rect x="11" y="13" width="16" height="18" rx="4" fill="#ffffff"/>
+    <rect x="13.5" y="16" width="11" height="6" rx="1" fill="#141a24"/>
+    <circle cx="19" cy="26.5" r="1.8" fill="#141a24"/>
+    <path d="M13 35.5 H25" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+  <rect x="30.5" y="14" width="9" height="20" rx="3" fill="#141a24" stroke="#4aa3e9" stroke-width="2"/>
+  <circle cx="35" cy="19.5" r="2.4" fill="#e95f4a"/>
+  <circle cx="35" cy="28.5" r="2.4" fill="#5fd068"/>
+</svg>

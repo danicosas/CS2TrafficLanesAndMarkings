@@ -14,17 +14,24 @@ namespace TrafficLanesMarkings.Systems.Emission
     /// What every system that paints with the line style clones shares: picking the clone for
     /// the city's theme, and spawning one SecondaryLane sublane owned by a node. Used by
     /// <see cref="MarkingSegmentEmissionSystem"/> (hand-drawn lines),
-    /// <see cref="MarkingFillEmissionSystem"/> (stripe fills) and <see cref="AutoMarkingSystem"/>.
+    /// <see cref="MarkingFillEmissionSystem"/> (stripe fills), <see cref="AutoMarkingSystem"/> and
+    /// <see cref="MarkingSymbolEmissionSystem"/>.
     ///
     /// PathNode slots of a node's secondary lanes must not collide. The game numbers its own
     /// from 0 per owner, three per lane (SecondaryLaneSystem.CreateSecondaryLane), so they stay
     /// far below these ranges:
-    ///   16384..18431  automatic markings (AutoMarkingSystem)
+    ///   8193..12263   networks of drawn lines (LineObjectSystem)
+    ///   12264..12287  guardrails and fences along a road (RoadEdgingSystem)
+    ///   12288..16383  symbols, texts and TLM's own lane arrows (MarkingSymbolEmissionSystem)
+    ///   16384..18431  automatic markings and crosswalk patterns (AutoMarkingSystem)
     ///   18432..32767  stripe fills (MarkingFillEmissionSystem)
     ///   32768..65535  hand-drawn lines (MarkingSegmentEmissionSystem)
     /// </summary>
     internal static class MarkingSublanes
     {
+        public const int kLineObjectSlotBase = 8193;
+        public const int kEdgingSlotBase = 12264;
+        public const int kSymbolSlotBase = 12288;
         public const int kAutoSlotBase = 16384;
         public const int kFillSlotBase = 18432;
         public const int kLineSlotBase = 32768;
@@ -49,8 +56,13 @@ namespace TrafficLanesMarkings.Systems.Emission
             out (Entity prefab, EntityArchetype arch) pair)
         {
             pair = default;
-            if (clones == null) return false;
-            Entity prefab = clones.GetCloneEntity(style, isNA);
+            return clones != null && TryResolvePrefab(em, clones.GetCloneEntity(style, isNA), out pair);
+        }
+
+        /// <summary>The same for a clone that is no line style. False for Entity.Null.</summary>
+        public static bool TryResolvePrefab(EntityManager em, Entity prefab, out (Entity prefab, EntityArchetype arch) pair)
+        {
+            pair = default;
             if (prefab == Entity.Null) return false;
             if (!em.HasComponent<NetLaneArchetypeData>(prefab)) return false;
             pair = (prefab, em.GetComponentData<NetLaneArchetypeData>(prefab).m_LaneArchetype);

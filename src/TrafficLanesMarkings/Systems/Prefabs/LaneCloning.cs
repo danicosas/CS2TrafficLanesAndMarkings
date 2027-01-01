@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Colossal.Logging;
 using Game.Prefabs;
@@ -8,7 +9,8 @@ namespace TrafficLanesMarkings.Systems.Prefabs
 {
     /// <summary>
     /// Prefab lookups and clone steps shared by <see cref="EdgeLineCloneSystem"/> and
-    /// <see cref="ParkingLineCloneSystem"/>: find vanilla lane and mesh prefabs by name, duplicate
+    /// <see cref="ParkingLineCloneSystem"/>, and by <see cref="TurnLaneRoadSystem"/> for the lines of
+    /// its roads: find vanilla lane and mesh prefabs by name, duplicate
     /// a SecondaryLane marking, and swap its mesh.
     /// </summary>
     internal static class LaneCloning
@@ -63,7 +65,7 @@ namespace TrafficLanesMarkings.Systems.Prefabs
         {
             if (!string.IsNullOrEmpty(wanted) && byName.TryGetValue(wanted, out var rp) && rp != null) return rp;
             if (byName.TryGetValue(fallback, out var fb) && fb != null)
-            { log.Warn($"{what} mesh '{wanted}' not found (G87 not installed?) — falling back to '{fallback}'"); return fb; }
+            { log.Warn($"{what} mesh '{wanted}' not found — falling back to '{fallback}'"); return fb; }
             log.Warn($"{what} mesh '{wanted}' and fallback '{fallback}' both missing — keeping source mesh");
             return null;
         }
@@ -88,6 +90,16 @@ namespace TrafficLanesMarkings.Systems.Prefabs
             }
             if (clone == null || !clone.TryGet(out secondaryLane)) { log.Warn($"'{cloneName}' has no SecondaryLane — skipping"); return false; }
             return true;
+        }
+
+        /// <summary>Takes a marking out of the lists of the lanes it is painted along.
+        /// PrefabSystem.DuplicatePrefab copies those of its source, so a clone would be painted
+        /// wherever the original is.</summary>
+        public static void ClearHosting(SecondaryLane secondaryLane)
+        {
+            secondaryLane.m_LeftLanes = Array.Empty<SecondaryLaneInfo>();
+            secondaryLane.m_RightLanes = Array.Empty<SecondaryLaneInfo>();
+            secondaryLane.m_CrossingLanes = Array.Empty<SecondaryLaneInfo2>();
         }
 
         /// <summary>Puts <paramref name="mesh"/> into every mesh slot of the prefab; returns how

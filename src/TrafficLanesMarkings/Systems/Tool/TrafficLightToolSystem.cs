@@ -6,6 +6,7 @@ using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using TrafficLanesMarkings.Systems.City;
+using TrafficLanesMarkings.Systems.Signals;
 using TrafficLanesMarkings.Utilities;
 
 namespace TrafficLanesMarkings.Systems.Tool
@@ -18,7 +19,8 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// the node (TrafficLightChoice), so it outlasts a later change to the roads there and
     /// the "automatically add traffic lights" policy. While it is active every eligible
     /// junction near the camera carries an icon: lights, no lights, or locked (level
-    /// crossings, where the game forces signals).
+    /// crossings, where the game forces signals). A junction with a manual setting or a timed
+    /// program shows that program's marker and keeps its lights: a click says why.
     ///
     /// Esc, or a right-click that is not a camera drag, leaves the tool.
     /// </summary>
@@ -30,6 +32,8 @@ namespace TrafficLanesMarkings.Systems.Tool
         public const string kHint = "trafficLights";
         public const string kMessageLevelCrossing = "trafficLights.levelCrossing";
         public const string kMessageRoundabout = "trafficLights.roundabout";
+        public const string kMessageProgram = "trafficLights.program";
+        public const string kMessageProgramStoodDown = "trafficLights.programStoodDown";
 
         // Icons are shown for junctions within this distance of the camera. Farther out they
         // would overlap into noise; the player moves closer to see more.
@@ -52,7 +56,7 @@ namespace TrafficLanesMarkings.Systems.Tool
         {
             public Entity node;
             public float3 position;
-            public JunctionLightState state;
+            public WorldIconKind icon;
             public float distanceSq;
         }
 
@@ -90,6 +94,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             _candidates.Clear();
         }
 
+        protected override void OnViewSwitched() => _nextRefreshTime = 0f;
+
         protected override void OnToolUpdate()
         {
             _hovered = ResolveHoveredJunction();
@@ -104,6 +110,12 @@ namespace TrafficLanesMarkings.Systems.Tool
         }
         protected override void OnClick()
         {
+            if (KeepsLights(_hovered, _hoveredState))
+            {
+                // The tools that could remove the program are away while another mod runs the lights.
+                ShowMessage(ModConflicts.ProgramsStoodDown ? kMessageProgramStoodDown : kMessageProgram);
+                return;
+            }
             switch (_hoveredState)
             {
                 case JunctionLightState.On:
@@ -124,6 +136,9 @@ namespace TrafficLanesMarkings.Systems.Tool
             }
         }
 
+        private bool KeepsLights(Entity node, JunctionLightState state)
+            => state == JunctionLightState.On && TrafficLightUtils.IsProtected(EntityManager, node);
+
         // The tool has a single state, so Esc always closes it. Right-click is handled in
         // OnToolUpdate through RightClicked, which tells a click from a camera drag.
         protected override bool StepBack() => false;
@@ -137,7 +152,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 position = EntityManager.GetComponentData<Node>(_hovered).m_Position,
                 diameter = JunctionUtils.RingDiameter(EntityManager, _hovered),
             };
-            if (_hoveredState == JunctionLightState.LevelCrossing || _hoveredState == JunctionLightState.Roundabout)
+            if (_hoveredState == JunctionLightState.LevelCrossing || _hoveredState == JunctionLightState.Roundabout || KeepsLights(_hovered, _hoveredState))
                 ring.style = HoverRingStyle.Locked;
             else
                 ring.style = applyAction.IsPressed() ? HoverRingStyle.Pressed : HoverRingStyle.Normal;
@@ -145,9 +160,11 @@ namespace TrafficLanesMarkings.Systems.Tool
         }
         public override void CollectIcons(OverlayLevel level, float3 cameraPosition, List<WorldIcon> icons)
         {
-            // Plain traffic lights have no persistent overlay: the lights themselves are
-            // visible in the world.
-            if (level != OverlayLevel.Active) return;
+            if (level == OverlayLevel.Persistent)
+            {
+                CollectChangedLights(cameraPosition, icons);
+                return;
+            }
 
             RefreshCandidates(cameraPosition);
             for (int i = 0; i < _candidates.Count; i++)
@@ -157,7 +174,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 {
                     id = candidate.node.Index,
                     position = candidate.position,
-                    kind = IconFor(candidate.state),
+                    kind = candidate.icon,
                 });
             }
         }
@@ -194,7 +211,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             for (int i = 0; i < entities.Length; i++)
             {
                 float distanceSq = math.distancesq(nodes[i].m_Position, cameraPosition);
-                if (distanceSq > maxDistanceSq) continue;
+                if (distanceSq > maxDistanceSq || !IsInView(EntityManager, entities[i])) continue;
                 var state = TrafficLightUtils.GetState(EntityManager, entities[i]);
                 // Roundabouts get no icon: there is nothing to show and nothing to do there.
                 if (state == JunctionLightState.NotEligible || state == JunctionLightState.Roundabout) continue;
@@ -202,7 +219,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                 {
                     node = entities[i],
                     position = nodes[i].m_Position,
-                    state = state,
+                    icon = KeepsLights(entities[i], state) ? SignalItems.ProgramIcon(EntityManager, entities[i]) : IconFor(state),
                     distanceSq = distanceSq,
                 });
             }

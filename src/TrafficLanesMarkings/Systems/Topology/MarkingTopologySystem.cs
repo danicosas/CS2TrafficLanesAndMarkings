@@ -42,9 +42,18 @@ namespace TrafficLanesMarkings.Systems.Topology
         // A node waited for its edges on the last scan (see RecomputeIfChanged), so scan again.
         private bool _retryPending;
 
+        // Nodes split again per frame after a threshold changed.
+        private const int kResplitPerFrame = 100;
+        // A change counts once the thresholds have been the same for this long (about a second): a
+        // slider passes through values the player does not mean, and parts that are joined at one of
+        // them lose the style and visibility they had of their own.
+        private const int kSettleFrames = 60;
+        private int _seenThresholds;
+        private int _settleFrames;
+        private readonly List<Entity> _resplit = new List<Entity>();
+
         // Defaults of the four split-filter thresholds, which are user settings. They are read on
-        // every node rebuild, so a change reaches a junction when its lines are next edited, and
-        // every junction after a load (MarkingTopologyState is not saved).
+        // every node rebuild; WatchThresholds has every node rebuilt after a change.
 
         // Crossings within this distance of any line endpoint are ignored. Two lines leaving the
         // same dot overlap for the first metres and report a string of false hits there. 2 m is
@@ -101,7 +110,7 @@ namespace TrafficLanesMarkings.Systems.Topology
         {
             // Change filters work per chunk and include writes by other systems since this one
             // last ran; its own writes don't count.
-            if (!_retryPending && _changedLines.IsEmpty && _changedStates.IsEmpty && _nodesWithoutState.IsEmpty)
+            if (!WatchThresholds() && !_retryPending && _changedLines.IsEmpty && _changedStates.IsEmpty && _nodesWithoutState.IsEmpty)
                 return;
 
             _retryPending = false;
@@ -116,6 +125,39 @@ namespace TrafficLanesMarkings.Systems.Topology
                 }
             }
             if (rewritten > 0) log.Debug($"MarkingTopologySystem: recomputed segments on {rewritten} node(s)");
+        }
+
+        /// <summary>After a change of the thresholds, has the nodes split again, a batch per
+        /// frame. True when there are some to split in this frame.</summary>
+        private bool WatchThresholds()
+        {
+            TLMSetting settings = Mod.Settings;
+            if (settings == null) return false;
+            var h = Fnv1a.Create();
+            h.Add(settings.SegmentMinLengthM);
+            h.Add(settings.SegmentAnchorDeadZoneM);
+            h.Add(settings.SegmentMinCrossingAngleDeg);
+            h.Add(settings.SegmentHitClusterM);
+            int thresholds = h.Value32;
+            if (thresholds != _seenThresholds)
+            {
+                // The first time there is nothing that was split with others.
+                if (_seenThresholds != 0) _settleFrames = kSettleFrames;
+                _seenThresholds = thresholds;
+            }
+            else if (_settleFrames > 0 && --_settleFrames == 0)
+            {
+                _resplit.Clear();
+                using var nodes = _nodesWithLines.ToEntityArray(Allocator.Temp);
+                for (int i = 0; i < nodes.Length; i++) _resplit.Add(nodes[i]);
+                log.Info($"marking topology: thresholds changed, {_resplit.Count} junctions and roads to split again");
+            }
+            if (_resplit.Count == 0) return false;
+            int first = math.max(0, _resplit.Count - kResplitPerFrame);
+            for (int i = first; i < _resplit.Count; i++)
+                if (EntityManager.HasComponent<MarkingTopologyState>(_resplit[i])) EntityManager.SetComponentData(_resplit[i], new MarkingTopologyState { linesHash = 0 });
+            _resplit.RemoveRange(first, _resplit.Count - first);
+            return true;
         }
 
         private enum RebuildResult { Unchanged, Rebuilt, Deferred }
@@ -256,9 +298,11 @@ namespace TrafficLanesMarkings.Systems.Topology
             var newSegments = new List<MarkingSegment>(lineCount * 2);
             for (int i = 0; i < lineCount; i++)
             {
-                // The line can't be resolved (edge demolished, or its gap gone after a road
-                // upgrade), so nothing renders. Keep its old segments as they are, so the user's
-                // edits survive if the line becomes valid again.
+                // The line can't be resolved, so nothing renders: its setback dot is left out
+                // while the road is too short for that row, or its road's asset is missing. Keep
+                // its old segments as they are, so the user's edits survive when the line becomes
+                // valid again. A line whose road or dot is gone does not get here:
+                // MarkingValidationSystem removed it when the road changed.
                 if (!bezierValid[i])
                 {
                     var carried = oldSegmentsByLine[i];
@@ -341,9 +385,9 @@ namespace TrafficLanesMarkings.Systems.Topology
         /// MarkingLine buffer. Drops that line's segments and shifts the lineIndex of the rest,
         /// so the other lines keep their per-segment edits. Also reindexes area vertices anchored
         /// on line crossings (they store line indices) and resets both topology hashes so the
-        /// next tick rebuilds. Vertices on the removed line are left as they are: they stop
-        /// resolving and the area keeps its cached pieces, which is better than snapping to the
-        /// wrong crossing.</summary>
+        /// next tick rebuilds. Vertices on the removed line get a reference that never resolves
+        /// (MarkingIntersectionExtractor.kNoCrossing): the area stays and keeps its cached
+        /// pieces.</summary>
         public static void OnLineRemoved(EntityManager em, Entity node, int lineIndex)
         {
             if (em.HasBuffer<MarkingSegment>(node))
@@ -368,11 +412,7 @@ namespace TrafficLanesMarkings.Systems.Topology
                 {
                     var av = averts[v];
                     if (av.kind != AreaAnchorKind.LineIntersection) continue;
-                    MarkingIntersectionExtractor.Unpack(av.refIndex, out int a, out int b, out int k);
-                    if (a == lineIndex || b == lineIndex) continue;
-                    if (a > lineIndex) a--;
-                    if (b > lineIndex) b--;
-                    av.refIndex = MarkingIntersectionExtractor.Pack(a, b, k);
+                    av.refIndex = MarkingIntersectionExtractor.AfterLineRemoved(av.refIndex, lineIndex);
                     averts[v] = av;
                 }
                 if (em.HasComponent<MarkingAreaTopologyState>(node))
@@ -383,8 +423,96 @@ namespace TrafficLanesMarkings.Systems.Topology
                 em.SetComponentData(node, new MarkingTopologyState { linesHash = 0 });
         }
 
+        /// <summary>Removes lines and fills of a junction by index, with the parts of those lines.
+        /// A fill with a corner where one of the lines crosses another goes too. What stays keeps
+        /// its parts and corners: they are renumbered (<see cref="OnLineRemoved"/>,
+        /// <see cref="RemoveArea"/>). The caller marks the junction Updated, or leaves that to
+        /// the rebuild of the next frame. Returns how many lines and fills went.</summary>
+        public static int RemoveDrawings(EntityManager em, Entity node, HashSet<int> lines, HashSet<int> areas)
+        {
+            int removed = 0;
+            // Fills before the lines go: their corners on crossings name the lines by index.
+            if (em.HasBuffer<MarkingArea>(node))
+            {
+                for (int a = em.GetBuffer<MarkingArea>(node, isReadOnly: true).Length - 1; a >= 0; a--)
+                {
+                    if (!areas.Contains(a) && !HasCornerOnLine(em, node, a, lines)) continue;
+                    RemoveArea(em, node, a);
+                    removed++;
+                }
+            }
+            if (lines.Count == 0) return removed;
+            for (int i = em.GetBuffer<MarkingLine>(node, isReadOnly: true).Length - 1; i >= 0; i--)
+            {
+                if (!lines.Contains(i)) continue;
+                em.GetBuffer<MarkingLine>(node).RemoveAt(i);
+                OnLineRemoved(em, node, i);
+                removed++;
+            }
+            return removed;
+        }
+
+        private static bool HasCornerOnLine(EntityManager em, Entity node, int areaIndex, HashSet<int> lines)
+        {
+            if (lines.Count == 0 || !em.HasBuffer<MarkingAreaVertex>(node)) return false;
+            int lineCount = em.GetBuffer<MarkingLine>(node, isReadOnly: true).Length;
+            var area = em.GetBuffer<MarkingArea>(node, isReadOnly: true)[areaIndex];
+            var vertices = em.GetBuffer<MarkingAreaVertex>(node, isReadOnly: true);
+            area.GetVertexRange(vertices.Length, out int first, out int end);
+            for (int v = first; v < end; v++)
+            {
+                if (vertices[v].kind != AreaAnchorKind.LineIntersection) continue;
+                // A corner whose crossing went earlier is on none of the lines.
+                if (!MarkingIntersectionExtractor.TryUnpack(vertices[v].refIndex, lineCount, out int lineA, out int lineB, out _)) continue;
+                if (lines.Contains(lineA) || lines.Contains(lineB)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Removes an area of a node or road with its vertex slice, shifts the
+        /// firstVertex offsets of the areas after it, and forces a piece recompute. The caller
+        /// marks the owner Updated.</summary>
+        public static void RemoveArea(EntityManager em, Entity owner, int areaIndex)
+        {
+            var areas = em.GetBuffer<MarkingArea>(owner);
+            var removed = areas[areaIndex];
+            if (em.HasBuffer<MarkingAreaVertex>(owner) && removed.vertexCount > 0)
+            {
+                var verts = em.GetBuffer<MarkingAreaVertex>(owner);
+                if (removed.firstVertex >= 0 && removed.firstVertex + removed.vertexCount <= verts.Length)
+                    verts.RemoveRange(removed.firstVertex, removed.vertexCount);
+            }
+            areas.RemoveAt(areaIndex);
+            for (int a = 0; a < areas.Length; a++)
+            {
+                var other = areas[a];
+                if (other.firstVertex > removed.firstVertex)
+                {
+                    other.firstVertex -= removed.vertexCount;
+                    areas[a] = other;
+                }
+            }
+
+            // Pieces refer to areas by index. An area that stays keeps its own piece: the rebuild
+            // takes the visibility from it, and the outline when a corner can't be found.
+            if (em.HasBuffer<MarkingAreaPiece>(owner))
+            {
+                var pieces = em.GetBuffer<MarkingAreaPiece>(owner);
+                for (int p = pieces.Length - 1; p >= 0; p--)
+                {
+                    var piece = pieces[p];
+                    if (piece.areaIndex == areaIndex) { pieces.RemoveAt(p); continue; }
+                    if (piece.areaIndex < areaIndex) continue;
+                    piece.areaIndex--;
+                    pieces[p] = piece;
+                }
+            }
+            if (em.HasComponent<MarkingAreaTopologyState>(owner))
+                em.SetComponentData(owner, new MarkingAreaTopologyState { combinedHash = 0 });
+        }
+
         /// <summary>Removes everything drawn on <paramref name="owner"/> (lines, their parts,
-        /// fills, dot offsets) and has it rebuilt, so emission despawns the mod's lanes and fill
+        /// fills, dot offsets, symbols) and has it rebuilt, so emission despawns the mod's lanes and fill
         /// entities there. Buffers are cleared, not removed, for the same reason.</summary>
         public static void ClearDrawn(EntityManager em, Entity owner)
         {
@@ -395,9 +523,18 @@ namespace TrafficLanesMarkings.Systems.Topology
             if (em.HasBuffer<MarkingAreaPiece>(owner)) em.GetBuffer<MarkingAreaPiece>(owner).Clear();
             if (em.HasBuffer<MarkingAreaPieceVertex>(owner)) em.GetBuffer<MarkingAreaPieceVertex>(owner).Clear();
             if (em.HasBuffer<MarkingPointOffset>(owner)) em.RemoveComponent<MarkingPointOffset>(owner);
+            if (em.HasBuffer<MarkingSymbol>(owner)) em.GetBuffer<MarkingSymbol>(owner).Clear();
+            Invalidate(em, owner);
+            em.MarkUpdated(owner);
+        }
+
+        /// <summary>Has both topology systems work the lines and fills of
+        /// <paramref name="owner"/> out again, for a change their hashes do not cover. The caller
+        /// marks the owner Updated, or leaves that to the rebuild of the next frame.</summary>
+        public static void Invalidate(EntityManager em, Entity owner)
+        {
             if (em.HasComponent<MarkingTopologyState>(owner)) em.SetComponentData(owner, new MarkingTopologyState { linesHash = 0 });
             if (em.HasComponent<MarkingAreaTopologyState>(owner)) em.SetComponentData(owner, new MarkingAreaTopologyState { combinedHash = 0 });
-            em.MarkUpdated(owner);
         }
 
         /// <summary>True if <paramref name="p"/> is within <paramref name="marginM"/> (in XZ) of

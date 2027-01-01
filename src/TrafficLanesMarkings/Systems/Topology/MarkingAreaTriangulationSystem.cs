@@ -413,8 +413,8 @@ namespace TrafficLanesMarkings.Systems.Topology
         /// <summary>O(n²) ear-clipping in the XZ plane, without vanilla's shrink step or attempt
         /// limit, so any simple polygon yields n - 2 triangles. Zero-area ears are clipped as
         /// a fallback, as vanilla tolerates collinear points. Returns false only when no ear
-        /// exists (self-intersecting ring).</summary>
-        private static bool EarClip(NativeArray<float3> positions, bool ccw, NativeList<Triangle> outTris)
+        /// exists (self-intersecting ring). Raised islands (IslandMesh) use it too.</summary>
+        internal static bool EarClip(NativeArray<float3> positions, bool ccw, NativeList<Triangle> outTris)
         {
             int n = positions.Length;
             var index = new NativeList<int>(n, Allocator.Temp);

@@ -206,7 +206,8 @@ namespace TrafficLanesMarkings.Systems.Emission
             }
         }
 
-        /// <summary>True for the kinds this system paints; unknown values are surfaces.</summary>
+        /// <summary>True for the kinds this system paints; unknown values are surfaces, and an
+        /// island is no paint at all (<see cref="IslandRenderSystem"/>).</summary>
         public static bool IsLineFill(MarkingFillKind kind)
             => kind == MarkingFillKind.Stripes || kind == MarkingFillKind.Grid || kind == MarkingFillKind.Chevron;
     }

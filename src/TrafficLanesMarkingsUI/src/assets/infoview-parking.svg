@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Info view "Parking" in the game's info view list: a parking sign over a bar from free to
+       full. In colour, like the game's own info view icons. -->
+  <rect x="8" y="3" width="32" height="32" rx="6" fill="#2f74c0" stroke="#ffffff" stroke-width="2.5"/>
+  <path d="M19 29 V10 H26 A6 6 0 0 1 26 22 H19" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="5" y="39" width="12" height="6" rx="1.5" fill="#339e3d"/>
+  <rect x="18" y="39" width="12" height="6" rx="1.5" fill="#e6c229"/>
+  <rect x="31" y="39" width="12" height="6" rx="1.5" fill="#cc291f"/>
+</svg>

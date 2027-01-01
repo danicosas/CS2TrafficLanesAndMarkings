@@ -17,12 +17,11 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// round button per direction a road leaves in, with an arrow drawn in it. Filled = the lane
     /// leads that way; blue fill = the player set this lane's arrows, pale = the game's own;
     /// hollow = switched off; orange rim = the lane has lane connectors and is locked.
-    /// Idle unless <see cref="LaneArrowToolSystem"/> is the active tool.
+    /// Besides, the persistent overlay: the arrows the player set at the other junctions, also while
+    /// <see cref="LaneArrowToolSystem"/> is not the active tool.
     /// </summary>
     public partial class LaneArrowOverlaySystem : GameSystemBase
     {
-        // Height above the terrain from which a shape counts as being on an elevated deck.
-        private const float kElevatedMinHeight = 0.75f;
         private const float kHoverScale = 1.25f;
         private const float kRimWidth = 0.08f;
         private const float kGlyphWidth = 0.11f;
@@ -54,11 +53,13 @@ namespace TrafficLanesMarkings.Systems.Tool
 
         protected override void OnUpdate()
         {
-            if (_toolSystem.activeTool != _tool || _tool.SelectedNode == Entity.Null) return;
+            Entity selected = _toolSystem.activeTool == _tool ? _tool.SelectedNode : Entity.Null;
+            if (IsPersistent) DrawSummary(selected);
+            if (selected == Entity.Null) return;
             var lanes = _tool.Lanes;
             if (lanes.Count == 0) return;
 
-            var heightData = _terrainSystem.GetHeightData();
+            var height = new OverlayHeight(_terrainSystem);
             var buffer = _overlayRenderSystem.GetBuffer(out JobHandle deps);
             deps.Complete();
 
@@ -84,11 +85,7 @@ namespace TrafficLanesMarkings.Systems.Tool
                     Color rim = hovered ? kHoverRim : (lane.locked ? kLockedRim : kRim);
                     if (lane.locked) fill.a *= 0.5f;
 
-                    float ground = TerrainUtils.SampleHeight(ref heightData, centre);
-                    var style = centre.y - ground > kElevatedMinHeight
-                        ? (OverlayRenderSystem.StyleFlags)0
-                        : OverlayRenderSystem.StyleFlags.Projected;
-                    buffer.DrawCircle(rim, fill, kRimWidth, style, new float2(0f, 1f), centre, diameter);
+                    buffer.DrawCircle(rim, fill, kRimWidth, height.StyleAt(centre), new float2(0f, 1f), centre, diameter);
                     DrawGlyph(buffer, on ? kGlyphOn : kGlyphOff, direction, centre, right, forward, diameter * kGlyphScale);
                 }
             }

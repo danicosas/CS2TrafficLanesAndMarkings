@@ -10,6 +10,7 @@ using Unity.Mathematics;
 using UnityEngine;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Systems.City;
+using TrafficLanesMarkings.Systems.UI;
 using TrafficLanesMarkings.Utilities;
 
 namespace TrafficLanesMarkings.Systems.Tool
@@ -19,9 +20,9 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// clicking the row of icons that appears across each road entering it.
     ///
     ///   - Pedestrian crossing: the game's own road-upgrade flags (<see cref="CrosswalkUtils"/>).
-    ///   - U-turn, lane change while going straight on, turn on red (near and far side):
-    ///     <see cref="JunctionRule"/> on the node (<see cref="JunctionRuleUtils"/>).
-    /// "Enter a blocked junction" is not offered: see todo.md 3.5.
+    ///   - U-turn, lane change while going straight on, turn on red (near and far side), enter a
+    ///     blocked junction: <see cref="JunctionRule"/> on the node
+    ///     (<see cref="JunctionRuleUtils"/>).
     ///
     /// Selected junction: every rule that applies to an approach, default values included.
     /// Elsewhere, and in the persistent overlay, only what the player changed.
@@ -30,8 +31,15 @@ namespace TrafficLanesMarkings.Systems.Tool
     /// does. A click on an untouched rule stores the opposite of that default for the
     /// approach; a click on a changed rule takes the change back.
     ///
+    /// Crossings and U-turns at a junction whose node type decides about them (Junction Shape,
+    /// <see cref="JunctionTypeUtils"/>) are shown and not changed. At a U-turn node each road's
+    /// U-turn can be banned and allowed again.
+    ///
     /// Right-click or Esc deselects, then closes the tool. The reset key puts the selected
     /// junction back to what the game built.
+    ///
+    /// While the game or another mod builds the lanes only crossings and blocked junctions are
+    /// shown: nothing applies the other rules then. Those that are set stay saved.
     /// </summary>
     public partial class JunctionRestrictionToolSystem : TLMToolSystemBase
     {
@@ -40,8 +48,13 @@ namespace TrafficLanesMarkings.Systems.Tool
         // Hint keys; each needs an entry in the UI's mods/toolbar.tsx.
         public const string kHint = "junctionRestrictions";
         public const string kHintSelected = "junctionRestrictions.selected";
+        // The same two while TLM does not build the lanes.
+        public const string kHintNoLanes = "junctionRestrictions.noLanes";
+        public const string kHintSelectedNoLanes = "junctionRestrictions.selected.noLanes";
+        // Message key; it needs an entry there too.
+        public const string kMessageByType = "junctionRestrictions.byType";
 
-        private enum Rule { Crossing, UTurn, LaneChange, TurnOnRedNear, TurnOnRedFar }
+        private enum Rule { Crossing, UTurn, LaneChange, TurnOnRedNear, TurnOnRedFar, EnterBlocked }
 
         /// <summary>One clickable icon: a rule on an approach.</summary>
         private struct Item
@@ -71,7 +84,9 @@ namespace TrafficLanesMarkings.Systems.Tool
         public override string toolID => nameof(TrafficLanesMarkings) + ".JunctionRestrictionTool";
         public override string ToolKey => kToolKey;
         public override string ToggleActionName => TLMSetting.ToggleJunctionRestrictionTool;
-        public override string HintKey => _selected != Entity.Null ? kHintSelected : kHint;
+        public override string HintKey => _selected != Entity.Null
+            ? TLMUISystem.TlmBuildsLanes() ? kHintSelected : kHintSelectedNoLanes
+            : TLMUISystem.TlmBuildsLanes() ? kHint : kHintNoLanes;
 
         private CityConfigurationSystem _cityConfigurationSystem;
         private EntityQuery _upgradedEdgeQuery;
@@ -129,6 +144,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             _hoveredJunction = Entity.Null;
             if (_resetAction != null) _resetAction.shouldBeEnabled = false;
         }
+
+        protected override void OnViewSwitched() => _nextRefreshTime = 0f;
 
         private void Deselect()
         {
@@ -195,6 +212,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             bool laneChangeDefault = CitySettingsSystem.IsSet(PolicyId.LaneChange) && JunctionRuleUtils.IsJunction(EntityManager, _selected);
             bool nearDefault = CitySettingsSystem.IsSet(PolicyId.TurnOnRedNear);
             bool farDefault = CitySettingsSystem.IsSet(PolicyId.TurnOnRedFar);
+            bool tlmLanes = TLMUISystem.TlmBuildsLanes();
 
             for (int i = 0; i < _approaches.Count; i++)
             {
@@ -203,6 +221,8 @@ namespace TrafficLanesMarkings.Systems.Tool
                 if (!lanes) continue;
 
                 var rules = JunctionRuleUtils.Describe(EntityManager, _selected, approach.edge, !approach.isStart, _ends, _links, LeftHandTraffic);
+                if (rules.enterBlockedApplies) AddOnOff(approach, Rule.EnterBlocked, rules.flags, defaultOn: false);
+                if (!tlmLanes) continue;
                 if (rules.uTurnApplies)
                 {
                     var item = MakeItem(approach, Rule.UTurn, UTurnIcon(rules.flags, rules.uTurnExists));
@@ -234,6 +254,8 @@ namespace TrafficLanesMarkings.Systems.Tool
                 case Rule.LaneChange: slot = 1; break;
                 case Rule.TurnOnRedNear: slot = 2; break;
                 case Rule.TurnOnRedFar: slot = -2; break;
+                // Never together with turn on red, which needs lights.
+                case Rule.EnterBlocked: slot = 2; break;
                 default: slot = 0; break;
             }
             if (LeftHandTraffic) slot = -slot;
@@ -285,6 +307,8 @@ namespace TrafficLanesMarkings.Systems.Tool
                 case Rule.TurnOnRedNear:
                     return look == 0 ? WorldIconKind.TurnOnRedNearOn : (look == 1 ? WorldIconKind.TurnOnRedNearBanned
                         : (look == 2 ? WorldIconKind.TurnOnRedNearDefaultOn : WorldIconKind.TurnOnRedNearOff));
+                case Rule.EnterBlocked:
+                    return look == 0 ? WorldIconKind.EnterBlockedOn : WorldIconKind.EnterBlockedOff;
                 default:
                     return look == 0 ? WorldIconKind.TurnOnRedFarOn : (look == 1 ? WorldIconKind.TurnOnRedFarBanned
                         : (look == 2 ? WorldIconKind.TurnOnRedFarDefaultOn : WorldIconKind.TurnOnRedFarOff));
@@ -297,6 +321,8 @@ namespace TrafficLanesMarkings.Systems.Tool
             {
                 case Rule.LaneChange: on = JunctionRuleFlags.LaneChange; off = JunctionRuleFlags.NoLaneChange; break;
                 case Rule.TurnOnRedNear: on = JunctionRuleFlags.TurnOnRedNear; off = JunctionRuleFlags.NoTurnOnRedNear; break;
+                // No policy switches it on, so there is nothing to ban.
+                case Rule.EnterBlocked: on = JunctionRuleFlags.EnterBlocked; off = JunctionRuleFlags.None; break;
                 default: on = JunctionRuleFlags.TurnOnRedFar; off = JunctionRuleFlags.NoTurnOnRedFar; break;
             }
         }
@@ -350,6 +376,12 @@ namespace TrafficLanesMarkings.Systems.Tool
         /// the city's policy makes of it (without a policy: on).</summary>
         private void Toggle(in Item item)
         {
+            if ((item.rule == Rule.Crossing && JunctionTypeUtils.DecidesCrossing(EntityManager, item.node, out _))
+                || (item.rule == Rule.UTurn && JunctionTypeUtils.DecidesUTurn(EntityManager, item.node)))
+            {
+                ShowMessage(kMessageByType);
+                return;
+            }
             if (item.rule == Rule.Crossing)
             {
                 CrosswalkUtils.Toggle(EntityManager, item.node, item.edge, LeftHandTraffic);
@@ -361,10 +393,12 @@ namespace TrafficLanesMarkings.Systems.Tool
             switch (item.rule)
             {
                 case Rule.UTurn:
-                    if ((flags & (JunctionRuleFlags.AllowUTurn | JunctionRuleFlags.BanUTurn)) != 0)
-                        flags &= ~(JunctionRuleFlags.AllowUTurn | JunctionRuleFlags.BanUTurn);
-                    else
-                        flags |= item.uTurnExists ? JunctionRuleFlags.BanUTurn : JunctionRuleFlags.AllowUTurn;
+                    // At a U-turn node "untouched" is the U-turn its type gives the road.
+                    var byType = JunctionTypeUtils.UTurnByType(EntityManager, item.node);
+                    bool changed = (flags & JunctionRuleFlags.UTurn & ~byType) != 0;
+                    flags &= ~JunctionRuleFlags.UTurn;
+                    if (changed) flags |= byType;
+                    else flags |= item.uTurnExists || byType != JunctionRuleFlags.None ? JunctionRuleFlags.BanUTurn : JunctionRuleFlags.AllowUTurn;
                     break;
                 default:
                     OnOffFlags(item.rule, out JunctionRuleFlags on, out JunctionRuleFlags off);
@@ -458,6 +492,7 @@ namespace TrafficLanesMarkings.Systems.Tool
             {
                 for (int i = 0; i < edges.Length; i++)
                 {
+                    if (!IsInView(EntityManager, edges[i])) continue;
                     _summaryScratch.Clear();
                     CrosswalkUtils.CollectOverrides(EntityManager, edges[i], leftHandTraffic, _summaryScratch);
                     for (int j = 0; j < _summaryScratch.Count; j++)
@@ -471,10 +506,11 @@ namespace TrafficLanesMarkings.Systems.Tool
             using (var nodes = _ruleNodeQuery.ToEntityArray(Allocator.Temp))
             {
                 var rules = new List<JunctionRule>();
+                bool tlmLanes = TLMUISystem.TlmBuildsLanes();
                 for (int i = 0; i < nodes.Length; i++)
                 {
                     Entity node = nodes[i];
-                    if (math.distancesq(EntityManager.GetComponentData<Node>(node).m_Position, cameraPosition) > maxDistanceSq) continue;
+                    if (math.distancesq(EntityManager.GetComponentData<Node>(node).m_Position, cameraPosition) > maxDistanceSq || !IsInView(EntityManager, node)) continue;
                     rules.Clear();
                     var buffer = EntityManager.GetBuffer<JunctionRule>(node, isReadOnly: true);
                     for (int r = 0; r < buffer.Length; r++) rules.Add(buffer[r]);
@@ -493,6 +529,9 @@ namespace TrafficLanesMarkings.Systems.Tool
                             if (_summaryScratch[a].edge != rules[r].edge) continue;
                             var approach = _summaryScratch[a];
                             var flags = rules[r].flags;
+                            if (!lights && (flags & JunctionRuleFlags.EnterBlocked) != 0)
+                                _summary.Add(MakeItem(approach, Rule.EnterBlocked, WorldIconKind.EnterBlockedOn));
+                            if (!tlmLanes) break;
                             if ((flags & (JunctionRuleFlags.AllowUTurn | JunctionRuleFlags.BanUTurn)) != 0)
                                 _summary.Add(MakeItem(approach, Rule.UTurn, UTurnIcon(flags, false)));
                             if ((flags & JunctionRuleFlags.LaneChange) != 0)

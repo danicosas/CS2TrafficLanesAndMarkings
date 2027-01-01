@@ -26,8 +26,10 @@ namespace TrafficLanesMarkings.Systems.Lanes
     ///
     /// A changed default has every road of that type without a limit of its own built again,
     /// a batch per frame; Modification1, so what is tagged is rebuilt the same frame. After a
-    /// load the saved names are matched to the installed prefabs once; a type that is no
-    /// longer installed keeps its entry and does nothing.
+    /// load the saved names are matched to the installed prefabs once, and after that whenever
+    /// a net prefab is created or updated in the running city, which gives it a new entity; a
+    /// type that is no longer installed keeps its entry and does nothing. A type that gets
+    /// another name takes its entry along (RoadTypeNameSystem).
     /// </summary>
     public partial class RoadTypeSpeedSystem : GameSystemBase
     {
@@ -42,6 +44,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
         private PrefabSystem _prefabSystem;
         private EntityQuery _edgeQuery;
         private EntityQuery _netPrefabQuery;
+        private EntityQuery _createdPrefabQuery;
         private bool _resolved;
         private readonly List<Entity> _work = new List<Entity>();
         private int _cursor;
@@ -129,6 +132,79 @@ namespace TrafficLanesMarkings.Systems.Lanes
             return true;
         }
 
+        /// <summary>Every default of the city, those of types that are not installed
+        /// included.</summary>
+        public static void GetCityEntries(List<RoadTypeSpeed> into)
+        {
+            into.Clear();
+            RoadTypeSpeedSystem system = s_Instance;
+            Entity city = CityEntity;
+            if (system == null || city == Entity.Null || !system.EntityManager.HasBuffer<RoadTypeSpeed>(city)) return;
+            var entries = system.EntityManager.GetBuffer<RoadTypeSpeed>(city, isReadOnly: true);
+            for (int i = 0; i < entries.Length; i++) into.Add(entries[i]);
+        }
+
+        /// <summary>Sets the default for the road type an entry names, in place of the one it has.
+        /// A type that is not installed keeps the entry and waits. False when no city is loaded
+        /// or this system does not run.</summary>
+        public static bool SetByName(in RoadTypeSpeed wanted)
+        {
+            RoadTypeSpeedSystem system = s_Instance;
+            Entity city = CityEntity;
+            if (system == null || city == Entity.Null) return false;
+            system.EnsureResolved();
+
+            EntityManager em = system.EntityManager;
+            var defaults = em.HasBuffer<RoadTypeSpeed>(city) ? em.GetBuffer<RoadTypeSpeed>(city) : em.AddBuffer<RoadTypeSpeed>(city);
+            int at = 0;
+            while (at < defaults.Length && !(defaults[at].prefabName.Equals(wanted.prefabName) && defaults[at].prefabType.Equals(wanted.prefabType))) at++;
+            if (at < defaults.Length)
+            {
+                RoadTypeSpeed entry = defaults[at];
+                if (entry.speed == wanted.speed) return true;
+                entry.speed = wanted.speed;
+                defaults[at] = entry;
+            }
+            else
+            {
+                defaults.Add(new RoadTypeSpeed { prefabType = wanted.prefabType, prefabName = wanted.prefabName, speed = wanted.speed });
+                system._resolved = false;
+                system.EnsureResolved();
+            }
+
+            s_Version++;
+            Entity prefab = defaults[at].prefab;
+            if (prefab != Entity.Null) system.Collect(prefab);
+            log.Info($"road type speed: {wanted.prefabName} = {wanted.speed:0.##} m/s, {system._work.Count - system._cursor} roads to rebuild");
+            return true;
+        }
+
+        /// <summary>A road type has another name now (RoadTypeNameSystem): the city's default for
+        /// it goes to the new one, unless that has one already. <paramref name="keep"/>: another
+        /// installed type has the old name too, so that keeps its own. The prefab, and with it the
+        /// roads to rebuild, is found by <see cref="FollowPrefabs"/> in the same frame. Works
+        /// without this system too: while TLM does not build the lanes there is none, but the
+        /// defaults are still saved with <paramref name="city"/>.</summary>
+        internal static void Renamed(EntityManager em, Entity city, in RoadTypeName from, in RoadTypeName to, bool keep)
+        {
+            if (city == Entity.Null || !em.HasBuffer<RoadTypeSpeed>(city)) return;
+            var defaults = em.GetBuffer<RoadTypeSpeed>(city);
+            int old = -1;
+            bool has = false;
+            for (int i = 0; i < defaults.Length; i++)
+            {
+                var name = new RoadTypeName(defaults[i]);
+                if (name.Equals(from)) old = i;
+                else if (name.Equals(to)) has = true;
+            }
+            if (old < 0) return;
+            var entry = new RoadTypeSpeed { prefabType = to.type, prefabName = to.name, speed = defaults[old].speed };
+            if (!keep) defaults.RemoveAt(old);
+            if (!has) defaults.Add(entry);
+            s_Version++;
+            log.Info($"road type speed: the default of {from} goes with it to {to}");
+        }
+
         protected override void OnCreate()
         {
             base.OnCreate();
@@ -140,6 +216,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
                 None = new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<SpeedLimit>() },
             });
             _netPrefabQuery = GetEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<NetData>());
+            _createdPrefabQuery = GetEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<NetData>(), ComponentType.ReadOnly<Created>(), ComponentType.Exclude<Deleted>());
             s_Instance = this;
         }
 
@@ -216,6 +293,33 @@ namespace TrafficLanesMarkings.Systems.Lanes
             log.Info($"road type speed: {defaults.Length} defaults read from the city, {unresolved} not installed");
         }
 
+        /// <summary>Gives the entries of net prefabs that were created or updated in this frame
+        /// the prefab's new entity, and has the roads of those types built again.</summary>
+        private void FollowPrefabs()
+        {
+            if (_createdPrefabQuery.IsEmptyIgnoreFilter) return;
+            Entity city = CityEntity;
+            if (city == Entity.Null || !EntityManager.HasBuffer<RoadTypeSpeed>(city)) return;
+            using var prefabs = _createdPrefabQuery.ToEntityArray(Allocator.Temp);
+            var defaults = EntityManager.GetBuffer<RoadTypeSpeed>(city);
+            for (int p = 0; p < prefabs.Length; p++)
+            {
+                if (!_prefabSystem.TryGetPrefab<PrefabBase>(prefabs[p], out PrefabBase prefabBase) || prefabBase == null) continue;
+                var name = new RoadTypeName(prefabBase);
+                for (int i = 0; i < defaults.Length; i++)
+                {
+                    RoadTypeSpeed entry = defaults[i];
+                    if (entry.prefab == prefabs[p] || !new RoadTypeName(entry).Equals(name)) continue;
+                    // Another prefab of the same name that is still there.
+                    if (EntityManager.Exists(entry.prefab) && !EntityManager.HasComponent<Deleted>(entry.prefab)) continue;
+                    entry.prefab = prefabs[p];
+                    defaults[i] = entry;
+                    s_Version++;
+                    Collect(prefabs[p]);
+                }
+            }
+        }
+
         private void Collect(Entity prefab)
         {
             using var edges = _edgeQuery.ToEntityArray(Allocator.Temp);
@@ -229,6 +333,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
         protected override void OnUpdate()
         {
             EnsureResolved();
+            FollowPrefabs();
             if (_cursor >= _work.Count) return;
             int end = System.Math.Min(_work.Count, _cursor + kBatch);
             for (; _cursor < end; _cursor++)

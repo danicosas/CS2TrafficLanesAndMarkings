@@ -11,6 +11,7 @@ using Unity.Entities;
 using Unity.Jobs;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Systems.City;
+using TrafficLanesMarkings.Systems.UI;
 using CarLane = Game.Net.CarLane;
 using SubLane = Game.Net.SubLane;
 
@@ -25,7 +26,9 @@ namespace TrafficLanesMarkings.Systems.Lanes
     ///
     /// Runs after TrafficLightSystem in the same phase, so vehicles, which read the signal in
     /// the next frame, never see the Stop. Idle unless a junction with lights has the rule,
-    /// and while the Junction Restrictions feature is switched off for the city.
+    /// while the Junction Restrictions feature is switched off for the city, and while TLM has handed
+    /// lane building to the game or another mod: as in a session that starts that way, in which this
+    /// system does not exist, and as the player is told (LocaleEN.cs, "Lost.Tlm.Lanes").
     ///
     /// The two turn-on-red policies make the rule the default: every junction with lights is
     /// then walked, and an approach follows the policy unless the player said otherwise there
@@ -78,7 +81,7 @@ namespace TrafficLanesMarkings.Systems.Lanes
 
         protected override void OnUpdate()
         {
-            if (!CitySettingsSystem.IsOn(Feature.JunctionRestrictions)) return;
+            if (!CitySettingsSystem.IsOn(Feature.JunctionRestrictions) || !TLMUISystem.TlmBuildsLanes()) return;
             bool policyNear = CitySettingsSystem.IsSet(PolicyId.TurnOnRedNear);
             bool policyFar = CitySettingsSystem.IsSet(PolicyId.TurnOnRedFar);
             // Without a policy only the junctions that carry a rule are walked, as before.

@@ -4,7 +4,9 @@ using Game.Net;
 using Unity.Entities;
 using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
+using TrafficLanesMarkings.Systems.City;
 using TrafficLanesMarkings.Systems.Tool;
+using TrafficLanesMarkings.Systems.UI;
 
 namespace TrafficLanesMarkings.Utilities
 {
@@ -30,7 +32,6 @@ namespace TrafficLanesMarkings.Utilities
         Roundabout,
         NotEligible,
         OneWay,
-        NotDivided,
         RouteTurns,
         Connectors,
         NoLaneLeft,
@@ -48,7 +49,9 @@ namespace TrafficLanesMarkings.Utilities
         public readonly HashSet<Entity> roads = new HashSet<Entity>();
         public readonly Dictionary<SkipReason, int> skipped = new Dictionary<SkipReason, int>();
         /// <summary>Tool keys of the parts left out because their feature is switched off for
-        /// the city or their tool is not running this session.</summary>
+        /// the city or their tool is not running this session, or
+        /// <see cref="BulkRuleUtils.kLaneChangePart"/>. Which of them miss TLM's lane system:
+        /// <see cref="BulkRuleUtils.MissesLanes"/>.</summary>
         public readonly List<string> partsOff = new List<string>();
     }
 
@@ -58,25 +61,68 @@ namespace TrafficLanesMarkings.Utilities
         public bool leftHandTraffic;
         /// <summary>The city's "lane changing while going straight on" policy is on.</summary>
         public bool laneChangePolicy;
+        /// <summary>The city's policies for high priority roads and roundabouts.</summary>
+        public RouteSetupPolicies policies;
         /// <summary>The ring speed limit in m/s (RingSpeed); 0 for none.</summary>
         public float ringSpeed;
         /// <summary>Whether the tool with this key can be used: its feature is on for the city
         /// and it runs this session. A part whose tool cannot is not written to.</summary>
         public Func<string, bool> available;
+        /// <summary>TLM builds the lanes. Without it the rule about lane changing, which has no tool
+        /// of its own, does nothing and is not written.</summary>
+        public bool tlmLanes;
+
+        /// <summary>For the loaded city as it is set up now.</summary>
+        public static BulkContext ForCity(bool leftHandTraffic, float ringSpeed) => new BulkContext
+        {
+            leftHandTraffic = leftHandTraffic,
+            laneChangePolicy = CitySettingsSystem.IsSet(PolicyId.LaneChange),
+            policies = RouteSetupPolicies.OfCity(),
+            ringSpeed = ringSpeed,
+            available = AdjustRoadsToolSystem.IsAvailable,
+            tlmLanes = TLMUISystem.TlmBuildsLanes(),
+        };
     }
 
     /// <summary>
     /// The Adjust Roads bundles (todo.md 3.12): each writes a set of rules along a route
-    /// through the tools' own utilities. They store nothing of their own. A bundle counts as
+    /// through the tools' own utilities. What the high-priority road and the roundabout write is
+    /// up to the city's policies for them (<see cref="RouteSetupPolicies"/>); the rules of a ring
+    /// are in BulkRuleUtils.Ring.cs. They store nothing of their own. A bundle counts as
     /// on when every rule it would write is there; removing it gives each of those rules back
     /// to the game, whoever set it. Everything one press does happens in one call, so each
     /// junction is tagged for a rebuild in the same frame and rebuilt once. Main thread only.
     /// </summary>
-    public static class BulkRuleUtils
+    public static partial class BulkRuleUtils
     {
         private const float kSameSpeed = 0.3f;
 
+        /// <summary>The part of a set-up that is about lane changing inside junctions, where it is left
+        /// out without the rest of Junction Restrictions. The UI names it in PART_NAMES
+        /// (adjust-roads-panel.tsx), like the tool keys.</summary>
+        public const string kLaneChangePart = "laneChange";
+
+        /// <summary>Whether a part of <see cref="BundleReport.partsOff"/> was left out because TLM does
+        /// not build the lanes, and not because its feature is switched off.</summary>
+        public static bool MissesLanes(string part)
+            => part == kLaneChangePart || (Array.IndexOf(CityFeatures.LaneTools, part) >= 0 && !TLMUISystem.TlmBuildsLanes());
+
         private enum Mode { Check, Apply, Remove }
+
+        /// <summary>A junction and the two roads that go on through it with priority: those of
+        /// the route, or of a ring the route runs into. One of them is missing where a part of a
+        /// ring ends.</summary>
+        private struct MainRoads
+        {
+            public Entity node;
+            public Entity before;
+            public Entity after;
+            /// <summary>Priority Signs would put a sign here (the high-priority road works only
+            /// there).</summary>
+            public bool usable;
+
+            public bool IsMain(Entity edge) => edge == before || edge == after;
+        }
 
         private sealed class Pass
         {
@@ -88,11 +134,12 @@ namespace TrafficLanesMarkings.Utilities
             public int items;
             public int satisfied;
 
-            public readonly List<Entity> junctions = new List<Entity>();
+            /// <summary>The junctions along the route.</summary>
+            public readonly List<MainRoads> junctions = new List<MainRoads>();
+            /// <summary>The junctions that follow the rules of a ring.</summary>
+            public readonly List<MainRoads> ring = new List<MainRoads>();
             public readonly List<Entity> nodes = new List<Entity>();
-            // Junctions where Priority Signs would put a sign (the high-priority road works
-            // only there).
-            public readonly HashSet<Entity> usable = new HashSet<Entity>();
+            public readonly List<Entity> sideRoads = new List<Entity>();
             public readonly List<LaneEnd> ends = new List<LaneEnd>();
             public readonly List<LaneLink> links = new List<LaneLink>();
             public readonly List<SignApproach> approaches = new List<SignApproach>();
@@ -117,8 +164,13 @@ namespace TrafficLanesMarkings.Utilities
             public bool Available(string toolKey)
             {
                 if (ctx.available != null && ctx.available(toolKey)) return true;
-                if (!report.partsOff.Contains(toolKey)) report.partsOff.Add(toolKey);
+                LeaveOut(toolKey);
                 return false;
+            }
+
+            public void LeaveOut(string part)
+            {
+                if (!report.partsOff.Contains(part)) report.partsOff.Add(part);
             }
         }
 
@@ -152,37 +204,33 @@ namespace TrafficLanesMarkings.Utilities
                 mode = mode,
                 report = new BundleReport { bundle = bundle, removed = mode == Mode.Remove },
             };
+            if (mode == Mode.Remove) pass.ctx.policies = ctx.policies.WithEveryRule();
             if (route == null || route.IsEmpty) return pass;
-            RouteUtils.CollectJunctions(em, route, pass.junctions);
+            RouteUtils.CollectJunctions(em, route, pass.nodes);
+            for (int i = 0; i < pass.nodes.Count; i++)
+            {
+                RouteUtils.EdgesAt(route, pass.nodes[i], out Entity before, out Entity after);
+                pass.junctions.Add(new MainRoads { node = pass.nodes[i], before = before, after = after });
+            }
 
             switch (bundle)
             {
                 case Bundle.PriorityYield:
-                    Gate(pass);
-                    Signs(pass, PrioritySignType.Yield);
+                    Gate(pass, pass.junctions);
+                    Signs(pass, pass.junctions, PrioritySignType.Yield);
                     break;
                 case Bundle.PriorityStop:
-                    Gate(pass);
-                    Signs(pass, PrioritySignType.Stop);
+                    Gate(pass, pass.junctions);
+                    Signs(pass, pass.junctions, PrioritySignType.Stop);
                     break;
                 case Bundle.HighPriority:
-                    Gate(pass);
-                    Signs(pass, PrioritySignType.Yield);
-                    Crossings(pass, pass.junctions, gated: true);
-                    LaneChanges(pass);
-                    FarTurns(pass);
+                    HighPriority(pass);
                     break;
                 case Bundle.Roundabout:
-                    if (!RouteUtils.IsOneWayRing(em, route)) break;
-                    Gate(pass);
-                    Signs(pass, PrioritySignType.Yield);
-                    StayInLane(pass);
-                    route.InteriorNodes(pass.nodes);
-                    Crossings(pass, pass.nodes, gated: false);
-                    Parking(pass);
+                    if (RouteUtils.IsRingOrHalf(em, route, out bool along)) Roundabout(pass, along);
                     break;
                 case Bundle.RingSpeed:
-                    if (RouteUtils.IsOneWayRing(em, route)) RingSpeed(pass);
+                    if (RouteUtils.IsRingOrHalf(em, route, out _)) RingSpeed(pass);
                     break;
                 case Bundle.Clear:
                     ClearRules(pass);
@@ -204,15 +252,17 @@ namespace TrafficLanesMarkings.Utilities
         // roundabouts the game built; the signs and the rest of the high-priority road stand
         // aside there. Lights are refused even under the "signs count at lights" policy: a
         // signalled junction is where pedestrians cross a high-priority road.
-        private static void Gate(Pass p)
+        private static void Gate(Pass p, List<MainRoads> junctions)
         {
-            for (int i = 0; i < p.junctions.Count; i++)
+            for (int i = 0; i < junctions.Count; i++)
             {
-                Entity node = p.junctions[i];
+                var junction = junctions[i];
+                Entity node = junction.node;
                 switch (PrioritySignUtils.GetState(p.em, node))
                 {
                     case SignNodeState.Usable:
-                        p.usable.Add(node);
+                        junction.usable = true;
+                        junctions[i] = junction;
                         break;
                     case SignNodeState.Signals:
                         p.Skip(IsLevelCrossing(p.em, node) ? SkipReason.LevelCrossing : SkipReason.Lights);
@@ -231,20 +281,45 @@ namespace TrafficLanesMarkings.Utilities
             => em.HasComponent<TrafficLights>(node)
                && (em.GetComponentData<TrafficLights>(node).m_Flags & (TrafficLightFlags.LevelCrossing | TrafficLightFlags.MoveableBridge)) != 0;
 
-        // The route's own approaches get priority, every other road entering the junction
-        // gets the side sign.
-        private static void Signs(Pass p, PrioritySignType side)
+        // A road that has priority at every junction along it, by the city's policies for high
+        // priority roads; at a junction that is half of a ring, and where the road runs into a
+        // ring, the ring has priority and its rules count (as in TM:PE, PriorityRoad.cs).
+        private static void HighPriority(Pass p)
+        {
+            var policies = p.ctx.policies;
+            Gate(p, p.junctions);
+            var plain = new List<MainRoads>();
+            SortHalfRings(p, plain);
+
+            Signs(p, plain, policies.stopAtEntry ? PrioritySignType.Stop : PrioritySignType.Yield);
+            if (!policies.mainCrossings)
+            {
+                for (int i = 0; i < plain.Count; i++)
+                    if (plain[i].usable) MainCrossings(p, plain[i]);
+            }
+            EnterBlocked(p, plain, sides: policies.enterBlocked ? true : (bool?)null);
+            LaneChanges(p);
+            if (!policies.farTurns) FarTurns(p);
+            RingRules(p, p.ring, p.ring, gated: true);
+            RingFarEnds(p, plain);
+        }
+
+        // The two main roads' approaches get priority, every other road entering the junction
+        // gets the side sign, or with null keeps what it has.
+        private static void Signs(Pass p, List<MainRoads> junctions, PrioritySignType? side)
         {
             if (!p.Available(PrioritySignToolSystem.kToolKey)) return;
-            for (int i = 0; i < p.junctions.Count; i++)
+            for (int i = 0; i < junctions.Count; i++)
             {
-                Entity node = p.junctions[i];
-                if (!p.usable.Contains(node) || !LaneConnectorUtils.CollectLaneEnds(p.em, node, p.ends)) continue;
+                Entity node = junctions[i].node;
+                if (!junctions[i].usable || !LaneConnectorUtils.CollectLaneEnds(p.em, node, p.ends)) continue;
                 PrioritySignUtils.CollectApproaches(p.em, node, p.ends, null, p.approaches);
                 for (int a = 0; a < p.approaches.Count; a++)
                 {
                     var approach = p.approaches[a];
-                    var wanted = p.route.edgeSet.Contains(approach.edge) ? PrioritySignType.Priority : side;
+                    bool isMain = junctions[i].IsMain(approach.edge);
+                    if (!isMain && side == null) continue;
+                    var wanted = isMain ? PrioritySignType.Priority : side.Value;
                     switch (p.mode)
                     {
                         case Mode.Check:
@@ -265,37 +340,75 @@ namespace TrafficLanesMarkings.Utilities
             }
         }
 
-        // No pedestrian crossing over the route's own roads at the given nodes. Crossings over
-        // side roads are not touched.
-        private static void Crossings(Pass p, List<Entity> nodes, bool gated)
+        // No pedestrian crossing over the two main roads. Crossings over the other roads are not
+        // touched.
+        private static void MainCrossings(Pass p, in MainRoads junction)
+        {
+            if (junction.before != Entity.Null) NoCrossing(p, junction.node, junction.before);
+            if (junction.after != Entity.Null && junction.after != junction.before) NoCrossing(p, junction.node, junction.after);
+        }
+
+        // No pedestrian crossing over one road at the junction.
+        private static void NoCrossing(Pass p, Entity node, Entity edge)
         {
             if (!p.Available(JunctionRestrictionToolSystem.kToolKey)) return;
-            for (int i = 0; i < nodes.Count; i++)
+            var state = CrosswalkUtils.GetState(p.em, node, edge, p.ctx.leftHandTraffic);
+            if (state == CrossingState.NotApplicable || JunctionTypeUtils.DecidesCrossing(p.em, node, out _)) return;
+            bool none = state == CrossingState.DefaultOff || state == CrossingState.Banned;
+            switch (p.mode)
             {
-                Entity node = nodes[i];
-                if (gated && !p.usable.Contains(node)) continue;
-                if (!RouteUtils.EdgesAt(p.route, node, out Entity before, out Entity after)) continue;
-                for (int k = 0; k < 2; k++)
+                case Mode.Check:
+                    p.Item(none);
+                    break;
+                case Mode.Apply:
+                    // Toggle takes an added crossing back, and removes a built one.
+                    if (none) break;
+                    CrosswalkUtils.Toggle(p.em, node, edge, p.ctx.leftHandTraffic);
+                    p.report.junctions.Add(node);
+                    break;
+                case Mode.Remove:
+                    if (state != CrossingState.Banned) break;
+                    CrosswalkUtils.Toggle(p.em, node, edge, p.ctx.leftHandTraffic);
+                    p.report.junctions.Add(node);
+                    break;
+            }
+        }
+
+        // Traffic on the two main roads may always drive on into the junction, also when there is
+        // no room behind it. Side roads: true the same, false they keep it clear, null their rule
+        // is left as it is.
+        private static void EnterBlocked(Pass p, List<MainRoads> junctions, bool? sides)
+        {
+            if (!p.Available(JunctionRestrictionToolSystem.kToolKey)) return;
+            for (int i = 0; i < junctions.Count; i++)
+            {
+                var junction = junctions[i];
+                Entity node = junction.node;
+                if (!junction.usable || !LaneConnectorUtils.CollectLaneEnds(p.em, node, p.ends)) continue;
+                LaneConnectorUtils.CollectLinks(p.em, node, p.ends, p.links);
+                RouteUtils.CollectSideRoads(p.em, node, Entity.Null, Entity.Null, p.sideRoads);
+                for (int k = 0; k < p.sideRoads.Count; k++)
                 {
-                    Entity edge = k == 0 ? before : after;
-                    if (k == 1 && after == before) break;
-                    var state = CrosswalkUtils.GetState(p.em, node, edge, p.ctx.leftHandTraffic);
-                    if (state == CrossingState.NotApplicable) continue;
-                    bool none = state == CrossingState.DefaultOff || state == CrossingState.Banned;
+                    Entity edge = p.sideRoads[k];
+                    bool? allow = junction.IsMain(edge) ? true : sides;
+                    if (allow == null) continue;
+                    bool edgeEnd = p.em.GetComponentData<Edge>(edge).m_End == node;
+                    var rules = JunctionRuleUtils.Describe(p.em, node, edge, edgeEnd, p.ends, p.links, p.ctx.leftHandTraffic);
+                    if (!rules.enterBlockedApplies) continue;
+                    bool allowed = (rules.flags & JunctionRuleFlags.EnterBlocked) != 0;
                     switch (p.mode)
                     {
                         case Mode.Check:
-                            p.Item(none);
+                            p.Item(allowed == allow.Value);
                             break;
                         case Mode.Apply:
-                            // Toggle takes an added crossing back, and removes a built one.
-                            if (none) break;
-                            CrosswalkUtils.Toggle(p.em, node, edge, p.ctx.leftHandTraffic);
+                            if (allowed == allow.Value) break;
+                            JunctionRuleUtils.Set(p.em, node, edge, rules.flags ^ JunctionRuleFlags.EnterBlocked);
                             p.report.junctions.Add(node);
                             break;
                         case Mode.Remove:
-                            if (state != CrossingState.Banned) break;
-                            CrosswalkUtils.Toggle(p.em, node, edge, p.ctx.leftHandTraffic);
+                            if (!allow.Value || !allowed) break;
+                            JunctionRuleUtils.Set(p.em, node, edge, rules.flags & ~JunctionRuleFlags.EnterBlocked);
                             p.report.junctions.Add(node);
                             break;
                     }
@@ -305,15 +418,19 @@ namespace TrafficLanesMarkings.Utilities
 
         // No lane changing inside the junction for traffic on the route. The game builds none
         // there by itself; the player's "allow" goes, and under the city's lane-change policy
-        // the approach gets the "not here" rule.
+        // the approach gets the "not here" rule. Only TLM's lane system applies the two.
         private static void LaneChanges(Pass p)
         {
             if (!p.Available(JunctionRestrictionToolSystem.kToolKey)) return;
+            if (!p.ctx.tlmLanes)
+            {
+                p.LeaveOut(kLaneChangePart);
+                return;
+            }
             for (int i = 0; i < p.junctions.Count; i++)
             {
-                Entity node = p.junctions[i];
-                if (!p.usable.Contains(node) || !JunctionRuleUtils.IsJunction(p.em, node)) continue;
-                if (!RouteUtils.EdgesAt(p.route, node, out Entity before, out Entity after)) continue;
+                Entity node = p.junctions[i].node, before = p.junctions[i].before, after = p.junctions[i].after;
+                if (!p.junctions[i].usable || !JunctionRuleUtils.IsJunction(p.em, node)) continue;
                 if (!LaneConnectorUtils.CollectLaneEnds(p.em, node, p.ends)) continue;
                 LaneConnectorUtils.CollectLinks(p.em, node, p.ends, p.links);
                 for (int k = 0; k < 2; k++)
@@ -349,11 +466,14 @@ namespace TrafficLanesMarkings.Utilities
             }
         }
 
-        // Traffic on the route may not turn across the other carriageway into a side road:
-        // the far-side arrow (left in right-hand traffic) goes from the route's lanes. Only
-        // where both route roads at the junction are divided two-way roads, the route itself
-        // goes on straight or to the near side, and no lane of the route is decided by lane
-        // connectors; elsewhere the junction is skipped and counted.
+        // No turns across the other direction of the route, out of it or into it (left turns in
+        // right-hand traffic), as in TM:PE (PriorityRoad.cs, FixMajorSegmentLanes and
+        // FixMinorSegmentLanes): the far-side arrow goes from the route's lanes, and the lanes of a
+        // side road lead only to the near side. Where neither half of the route lies to the near
+        // side of a side road, its lanes go straight on, the one at the kerb also to the near side.
+        // Only where both route roads are two-way, the route itself goes straight on, and no lane
+        // this is about is decided by lane connectors; elsewhere the junction is skipped and
+        // counted.
         private static void FarTurns(Pass p)
         {
             if (!p.Available(LaneArrowToolSystem.kToolKey)) return;
@@ -361,56 +481,73 @@ namespace TrafficLanesMarkings.Utilities
             ArrowDirection near = p.ctx.leftHandTraffic ? ArrowDirection.Left : ArrowDirection.Right;
             var writes = new List<(int end, ArrowDirection directions)>();
             var resets = new List<int>();
+            var approach = new List<ArrowLane>();
             for (int i = 0; i < p.junctions.Count; i++)
             {
-                Entity node = p.junctions[i];
-                if (!p.usable.Contains(node)) continue;
-                if (!RouteUtils.EdgesAt(p.route, node, out Entity before, out Entity after) || before == after) continue;
+                var junction = p.junctions[i];
+                Entity node = junction.node, before = junction.before, after = junction.after;
+                if (!junction.usable || before == after) continue;
                 if (RouteUtils.IsOneWay(p.em, before) || RouteUtils.IsOneWay(p.em, after)) { p.Skip(SkipReason.OneWay); continue; }
-                if (!RouteUtils.IsDivided(p.em, before) || !RouteUtils.IsDivided(p.em, after)) { p.Skip(SkipReason.NotDivided); continue; }
                 if (!LaneConnectorUtils.CollectLaneEnds(p.em, node, p.ends)) { p.Skip(SkipReason.NotEligible); continue; }
                 LaneConnectorUtils.CollectLinks(p.em, node, p.ends, p.links);
                 LaneArrowUtils.Collect(p.em, node, p.ends, p.links, p.arrows);
+                var ends = p.ends;
+                int intoBefore = ends.FindIndex(end => !end.isSource && end.edge == before);
+                int intoAfter = ends.FindIndex(end => !end.isSource && end.edge == after);
+                if (intoBefore < 0 || intoAfter < 0) { p.Skip(SkipReason.NotEligible); continue; }
 
                 writes.Clear();
                 resets.Clear();
                 SkipReason? skip = null;
                 int items = 0, satisfied = 0;
-                for (int k = 0; k < 2 && skip == null; k++)
+                for (int l = 0; l < p.arrows.Count && skip == null; l++)
                 {
-                    Entity incoming = k == 0 ? before : after;
-                    Entity onward = k == 0 ? after : before;
-                    bool edgeEnd = p.em.GetComponentData<Edge>(incoming).m_End == node;
-                    int source = -1, target = -1;
-                    for (int e = 0; e < p.ends.Count; e++)
+                    // Once per road that comes in.
+                    if (p.arrows.FindIndex(lane => lane.approach == p.arrows[l].approach) != l) continue;
+                    int first = p.arrows[l].end;
+                    bool isMain = junction.IsMain(ends[first].edge);
+                    var side = near;
+                    if (isMain)
                     {
-                        if (source < 0 && p.ends[e].isSource && p.ends[e].edge == incoming && p.ends[e].edgeEnd == edgeEnd) source = e;
-                        if (target < 0 && !p.ends[e].isSource && p.ends[e].edge == onward) target = e;
+                        int onward = ends[first].edge == before ? intoAfter : intoBefore;
+                        if (LaneArrowUtils.Direction(ends, first, onward, out _) != ArrowDirection.Forward) { skip = SkipReason.RouteTurns; break; }
                     }
-                    if (source < 0 || target < 0) continue;
-                    if (LaneArrowUtils.Direction(p.ends, source, target, out _) == far) { skip = SkipReason.RouteTurns; break; }
+                    else if (LaneArrowUtils.Direction(ends, first, intoBefore, out _) != near && LaneArrowUtils.Direction(ends, first, intoAfter, out _) != near)
+                        side = ArrowDirection.Forward;
 
-                    for (int l = 0; l < p.arrows.Count; l++)
+                    LaneArrowUtils.ApproachLanes(ends, p.arrows, p.arrows[l].approach, approach);
+                    for (int a = 0; a < approach.Count; a++)
                     {
-                        var lane = p.arrows[l];
-                        var end = p.ends[lane.end];
-                        if (end.edge != incoming || end.edgeEnd != edgeEnd || (lane.available & far) == 0) continue;
-                        bool ok = (lane.current & far) == 0;
+                        var lane = approach[a];
+                        ArrowDirection directions;
+                        if (isMain)
+                        {
+                            if ((lane.available & far) == 0) continue;
+                            if ((lane.current & far) == 0)
+                            {
+                                items++;
+                                satisfied++;
+                                if (lane.isSet) resets.Add(lane.end);
+                                continue;
+                            }
+                            directions = lane.current & ~far;
+                            if (directions == ArrowDirection.None) directions = (lane.available & ArrowDirection.Forward) != 0 ? ArrowDirection.Forward : near;
+                        }
+                        else
+                        {
+                            bool atKerb = a == (p.ctx.leftHandTraffic ? 0 : approach.Count - 1);
+                            directions = side | (atKerb ? near : ArrowDirection.None);
+                        }
+                        directions &= lane.available;
+                        if (directions == ArrowDirection.None) { skip = SkipReason.NoLaneLeft; break; }
                         items++;
-                        if (ok)
+                        if (lane.current == directions)
                         {
                             satisfied++;
                             if (lane.isSet) resets.Add(lane.end);
                             continue;
                         }
                         if (lane.locked) { skip = SkipReason.Connectors; break; }
-                        var directions = lane.current & ~far;
-                        if (directions == ArrowDirection.None)
-                        {
-                            if ((lane.available & ArrowDirection.Forward) != 0) directions = ArrowDirection.Forward;
-                            else if ((lane.available & near) != 0) directions = near;
-                            else { skip = SkipReason.NoLaneLeft; break; }
-                        }
                         writes.Add((lane.end, directions));
                     }
                 }
@@ -439,92 +576,13 @@ namespace TrafficLanesMarkings.Utilities
             }
         }
 
-        // Stay in lane inside the ring: at each junction of the ring, every lane coming round
-        // the ring that only goes on round it is tied to the lane at the same place on the
-        // ring's next road. A lane the game also lets out into a side road keeps the game's
-        // connections, so every exit stays reachable. Only where the ring has as many lanes
-        // after the junction as before it, and at least two.
-        private static void StayInLane(Pass p)
-        {
-            if (!p.Available(LaneConnectorToolSystem.kToolKey)) return;
-            var sources = new List<int>();
-            var targets = new List<int>();
-            var one = new List<LaneEnd>(1);
-            var none = new List<LaneEnd>();
-            for (int i = 0; i < p.junctions.Count; i++)
-            {
-                Entity node = p.junctions[i];
-                if (!RouteUtils.EdgesAt(p.route, node, out Entity before, out Entity after) || before == after) continue;
-                if (!LaneConnectorUtils.CollectLaneEnds(p.em, node, p.ends))
-                {
-                    p.Skip(LaneConnectorUtils.GetState(p.em, node) == ConnectorNodeState.Roundabout ? SkipReason.Roundabout : SkipReason.NotEligible);
-                    continue;
-                }
-                LaneConnectorUtils.CollectLinks(p.em, node, p.ends, p.links);
-
-                sources.Clear();
-                Entity incoming = Entity.Null;
-                for (int e = 0; e < p.ends.Count; e++)
-                {
-                    if (!p.ends[e].isSource || (p.ends[e].edge != before && p.ends[e].edge != after)) continue;
-                    if (incoming == Entity.Null) incoming = p.ends[e].edge;
-                    if (p.ends[e].edge == incoming) sources.Add(e);
-                }
-                if (incoming == Entity.Null) continue;
-                Entity onward = incoming == before ? after : before;
-                targets.Clear();
-                for (int e = 0; e < p.ends.Count; e++)
-                {
-                    if (!p.ends[e].isSource && p.ends[e].edge == onward) targets.Add(e);
-                }
-                if (sources.Count < 2) { if (p.Writing) p.Skip(SkipReason.OneLane); continue; }
-                if (sources.Count != targets.Count) { p.Skip(SkipReason.LaneCounts); continue; }
-
-                // Left to right across the ring, both sides the same way.
-                float3 heading = float3.zero;
-                for (int s = 0; s < sources.Count; s++) heading += p.ends[sources[s]].direction;
-                float2 right = math.normalizesafe(new float2(heading.z, -heading.x));
-                float2 origin = p.ends[sources[0]].position.xz;
-                var ends = p.ends;
-                sources.Sort((a, b) => math.dot(ends[a].position.xz - origin, right).CompareTo(math.dot(ends[b].position.xz - origin, right)));
-                targets.Sort((a, b) => math.dot(ends[a].position.xz - origin, right).CompareTo(math.dot(ends[b].position.xz - origin, right)));
-
-                for (int s = 0; s < sources.Count; s++)
-                {
-                    int source = sources[s];
-                    bool exits = false;
-                    for (int l = 0; l < p.links.Count && !exits; l++)
-                        exits = p.links[l].source == source && !p.links[l].forbidden && ends[p.links[l].target].edge != onward;
-                    if (exits) continue;
-                    var sourceEnd = ends[source];
-                    var targetEnd = ends[targets[s]];
-                    bool tied = LaneConnectorUtils.IsConnected(p.em, node, sourceEnd, targetEnd);
-                    switch (p.mode)
-                    {
-                        case Mode.Check:
-                            p.Item(tied);
-                            break;
-                        case Mode.Apply:
-                            if (tied) break;
-                            one.Clear();
-                            one.Add(targetEnd);
-                            if (LaneConnectorUtils.SetLaneTargets(p.em, node, sourceEnd, one)) p.report.junctions.Add(node);
-                            break;
-                        case Mode.Remove:
-                            if (LaneConnectorUtils.SetLaneTargets(p.em, node, sourceEnd, none)) p.report.junctions.Add(node);
-                            break;
-                    }
-                }
-            }
-        }
-
-        // No parking on the ring's roads, both sides.
-        private static void Parking(Pass p)
+        // No parking on these roads, both sides.
+        private static void Parking(Pass p, List<Entity> roads)
         {
             if (!p.Available(ParkingRestrictionToolSystem.kToolKey)) return;
-            for (int i = 0; i < p.route.edges.Count; i++)
+            for (int i = 0; i < roads.Count; i++)
             {
-                Entity edge = p.route.edges[i];
+                Entity edge = roads[i];
                 if (!ParkingRestrictionUtils.CollectSides(p.em, edge, p.sides)) continue;
                 // Set reads the sides again into its own list.
                 for (int s = 0; s < p.sides.Count; s++)
@@ -548,7 +606,7 @@ namespace TrafficLanesMarkings.Utilities
 
         private static void RingSpeed(Pass p)
         {
-            if (!p.Available(SpeedLimitToolSystem.kToolKey) || p.ctx.ringSpeed <= 0f) return;
+            if (p.ctx.ringSpeed <= 0f || !p.Available(SpeedLimitToolSystem.kToolKey)) return;
             for (int i = 0; i < p.route.edges.Count; i++)
             {
                 Entity edge = p.route.edges[i];
@@ -589,7 +647,7 @@ namespace TrafficLanesMarkings.Utilities
         {
             metresPerSecond = 0f;
             display = 0;
-            if (!RouteUtils.IsOneWayRing(em, route)) return false;
+            if (!RouteUtils.IsRingOrHalf(em, route, out _)) return false;
             float radius = RouteUtils.RingRadius(em, route);
             if (radius <= 1f) return false;
             float signKmh = 8.6164f * math.pow(radius, 0.3673f);
@@ -605,7 +663,10 @@ namespace TrafficLanesMarkings.Utilities
 
         // Every rule of the tools on the route's roads and at the nodes it passes through.
         // At the two ends of an open route only the crossing flags kept on the route's own
-        // roads go; the rest of those junctions belongs to other roads. Traffic lights stay.
+        // roads go; the rest of those junctions belongs to other roads. Where the set-ups write
+        // rules at an end, those go too: at a ring the route runs into, at the last junction of a
+        // part of a ring, and on the route's own road next to a junction that is half of a ring.
+        // Traffic lights stay.
         private static void ClearRules(Pass p)
         {
             var em = p.em;
@@ -618,28 +679,57 @@ namespace TrafficLanesMarkings.Utilities
             bool vehicles = p.Available(VehicleRestrictionToolSystem.kToolKey);
             bool write = p.mode == Mode.Apply;
 
-            p.route.InteriorNodes(p.nodes);
-            for (int i = 0; i < p.nodes.Count; i++)
+            void ClearNode(Entity node, bool withConnectors, bool withArrows)
             {
-                Entity node = p.nodes[i];
-                if (!em.HasBuffer<ConnectedEdge>(node)) continue;
+                if (!em.HasBuffer<ConnectedEdge>(node)) return;
                 int found = 0;
-                if (connectors && LaneConnectorUtils.HasConnectors(em, node)) { found++; if (write) LaneConnectorUtils.Reset(em, node); }
-                if (arrows && em.HasBuffer<LaneArrow>(node)) { found++; if (write) LaneArrowUtils.Reset(em, node); }
+                if (withConnectors && connectors && LaneConnectorUtils.HasConnectors(em, node)) { found++; if (write) LaneConnectorUtils.Reset(em, node); }
+                if (withArrows && arrows && em.HasBuffer<LaneArrow>(node)) { found++; if (write) LaneArrowUtils.Reset(em, node); }
                 if (signs && em.HasBuffer<PrioritySign>(node)) { found++; if (write) PrioritySignUtils.Reset(em, node); }
-                if (rules && em.HasBuffer<JunctionRule>(node)) { found++; if (write) JunctionRuleUtils.Reset(em, node); }
+                if (rules && JunctionRuleUtils.HasOwn(em, node)) { found++; if (write) JunctionRuleUtils.Reset(em, node); }
                 if (rules && HasCrossingChange(p, node)) { found++; if (write) CrosswalkUtils.Reset(em, node, p.ctx.leftHandTraffic); }
                 p.items += found;
                 if (found > 0) p.report.junctions.Add(node);
             }
-            if (rules && !p.route.closed)
+
+            p.route.InteriorNodes(p.nodes);
+            for (int i = 0; i < p.nodes.Count; i++) ClearNode(p.nodes[i], withConnectors: true, withArrows: true);
+            if (!p.route.closed)
             {
+                Entity arcEnd = RouteUtils.IsRingOrHalf(em, p.route, out bool along) ? (along ? p.route.Last : p.route.First) : Entity.Null;
+                var met = MetRings(p);
                 for (int k = 0; k < 2; k++)
                 {
                     Entity node = k == 0 ? p.route.First : p.route.Last;
                     Entity edge = k == 0 ? p.route.edges[0] : p.route.edges[p.route.edges.Count - 1];
+                    if (node == arcEnd || met.Exists(ring => ring.node == node))
+                    {
+                        // The set-ups tie lanes at an end only where the ring just goes on.
+                        RouteUtils.CollectSideRoads(em, node, edge, Entity.Null, p.sideRoads);
+                        ClearNode(node, withConnectors: node == arcEnd && p.sideRoads.Count == 1, withArrows: false);
+                        continue;
+                    }
+                    Entity inner = RouteUtils.OtherNode(em, edge, node);
+                    if (p.junctions.Exists(junction => junction.node == inner && IsHalfRing(p, junction)))
+                    {
+                        int found = 0;
+                        if (signs && PrioritySignUtils.GetSign(em, node, edge) != PrioritySignType.None)
+                        {
+                            found++;
+                            if (write) PrioritySignUtils.Set(em, node, edge, PrioritySignType.None);
+                        }
+                        var flags = JunctionRuleUtils.Get(em, node, edge);
+                        if (rules && (flags & JunctionRuleFlags.EnterBlocked) != 0)
+                        {
+                            found++;
+                            if (write) JunctionRuleUtils.Set(em, node, edge, flags & ~JunctionRuleFlags.EnterBlocked);
+                        }
+                        p.items += found;
+                        if (found > 0) p.report.junctions.Add(node);
+                    }
+                    if (!rules) continue;
                     var state = CrosswalkUtils.GetState(em, node, edge, p.ctx.leftHandTraffic);
-                    if (state != CrossingState.Banned && state != CrossingState.Added) continue;
+                    if ((state != CrossingState.Banned && state != CrossingState.Added) || JunctionTypeUtils.DecidesCrossing(em, node, out _)) continue;
                     p.items++;
                     p.report.roads.Add(edge);
                     if (write) CrosswalkUtils.Toggle(em, node, edge, p.ctx.leftHandTraffic);
@@ -659,6 +749,7 @@ namespace TrafficLanesMarkings.Utilities
 
         private static bool HasCrossingChange(Pass p, Entity node)
         {
+            if (JunctionTypeUtils.DecidesCrossing(p.em, node, out _)) return false;
             var connected = p.em.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
             for (int i = 0; i < connected.Length; i++)
             {

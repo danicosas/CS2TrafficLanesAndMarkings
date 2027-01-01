@@ -2,6 +2,7 @@
 // SVG to black regardless of the parent's CSS `color`.
 
 import { SVGProps } from "react";
+import { useInterfaceScale } from "../../styles/interfaceStyle";
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, "ref" | "color"> {
   size?: number | string;
@@ -22,21 +23,25 @@ export const IconBase = ({
   title,
   children,
   ...rest
-}: BaseProps) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke={color}
-    strokeWidth={1.5}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    role={title ? "img" : "presentation"}
-    aria-label={title}
-    {...rest}
-  >
-    {title && <title>{title}</title>}
-    {children}
-  </svg>
-);
+}: BaseProps) => {
+  const scale = useInterfaceScale();
+  const edge = typeof size === "number" ? size * scale : size;
+  return (
+    <svg
+      width={edge}
+      height={edge}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke={color}
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      role={title ? "img" : "presentation"}
+      aria-label={title}
+      {...rest}
+    >
+      {title && <title>{title}</title>}
+      {children}
+    </svg>
+  );
+};

@@ -15,6 +15,7 @@ using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Geometry;
 using TrafficLanesMarkings.Systems.Prefabs;
 using TrafficLanesMarkings.Systems.Topology;
+using TrafficLanesMarkings.Utilities;
 using SubLane = Game.Net.SubLane;
 
 namespace TrafficLanesMarkings.Systems.Emission
@@ -25,6 +26,10 @@ namespace TrafficLanesMarkings.Systems.Emission
     /// segment is gone or hidden. Each segment's curve is the full line from
     /// <see cref="MarkingCurveBuilder"/> cut to the segment's range, so it matches the topology
     /// math exactly.
+    ///
+    /// A line with a colour, width or settings of its own (MarkingLine.look) carries them to its
+    /// sublanes as a <see cref="LinePaint"/>, by which <see cref="LinePaintSystem"/> has them drawn;
+    /// a zigzag line can have two more sublanes, the strokes at its ends.
     ///
     /// The diff compares keys only. A line whose style or road changed gets new sublanes because
     /// <see cref="CustomSecondaryLaneSystem"/> deletes all lanes of an updated node that has user
@@ -182,9 +187,23 @@ namespace TrafficLanesMarkings.Systems.Emission
                             prefabByStyle[style] = pair;
                         }
 
-                        var spawned = SpawnSegmentSublane(ecb, node, lineIndex, segIdx, pass,
-                            curve, seg.tStart, seg.tEnd, pair.prefab, pair.arch);
+                        // Drawn with the prefab of the style; LinePaintSystem gives it the one with the look.
+                        var look = EntityManager.GetBuffer<MarkingLine>(node, isReadOnly: true)[lineIndex].look;
+                        Bezier4x3 path = MathUtils.Cut(curve, new float2(seg.tStart, seg.tEnd));
+                        int paintStyle = seg.style;
+                        if (pass > 0 && LineEnds.Has(seg.style, look))
+                        {
+                            LineEnds.Get(path, look, out var startStroke, out var endStroke);
+                            path = pass == kStartStrokePass ? startStroke : endStroke;
+                            look = LineEnds.LookOf(look);
+                            paintStyle = (int)MarkingStyle.Solid;
+                            pair = solidPair;
+                        }
+
+                        var spawned = SpawnSegmentSublane(ecb, node, lineIndex, segIdx, pass, path, pair.prefab, pair.arch);
                         if (spawned == Entity.Null) continue;
+                        look = LineLooks.ForStyle(paintStyle, look);
+                        if (!look.IsDefault) ecb.AddComponent(spawned, new LinePaint { style = paintStyle, look = look });
                         created++;
                         // Churn diagnostics: a small steady trickle of re-creations means
                         // something keeps deleting these exact sublanes.
@@ -211,13 +230,18 @@ namespace TrafficLanesMarkings.Systems.Emission
             _subLaneCountAfterPass = _ourSubLanes.CalculateEntityCount();
         }
 
+        // After its one pass a zigzag line has these for the strokes at its ends (LineEnds).
+        private const int kStartStrokePass = 1;
+        private const int kEndStrokePass = 2;
+
         /// <summary>Adds a key per visible segment and draw pass. A sublane's segment index counts
         /// only the visible segments of its line.</summary>
         private void CollectWanted(Entity node, Dictionary<(Entity, int, int, int), int> wanted)
         {
             if (!EntityManager.HasBuffer<MarkingSegment>(node) || !EntityManager.HasBuffer<MarkingLine>(node)) return;
             var segs = EntityManager.GetBuffer<MarkingSegment>(node, isReadOnly: true);
-            int lineCount = EntityManager.GetBuffer<MarkingLine>(node, isReadOnly: true).Length;
+            var lines = EntityManager.GetBuffer<MarkingLine>(node, isReadOnly: true);
+            int lineCount = lines.Length;
             var visibleInLine = new int[lineCount];
             for (int s = 0; s < segs.Length; s++)
             {
@@ -225,8 +249,11 @@ namespace TrafficLanesMarkings.Systems.Emission
                 if (!seg.visible) continue;
                 if (seg.lineIndex < 0 || seg.lineIndex >= lineCount) continue;
                 int segIdx = visibleInLine[seg.lineIndex]++;
+                // No paint: LineObjectSystem puts its objects up.
+                if (((MarkingStyle)seg.style).IsObjects()) continue;
                 // Multi-pass styles stack copies on the same curve to boost alpha.
-                int passes = ((MarkingStyle)seg.style).DrawPasses();
+                var look = lines[seg.lineIndex].look;
+                int passes = LineEnds.Has(seg.style, look) ? kEndStrokePass + 1 : LineLooks.DrawPasses(seg.style, look);
                 for (int p = 0; p < passes; p++)
                     wanted[(node, seg.lineIndex, segIdx, p)] = s;
             }
@@ -253,10 +280,8 @@ namespace TrafficLanesMarkings.Systems.Emission
         }
 
         private Entity SpawnSegmentSublane(EntityCommandBuffer ecb, Entity node, int lineIndex, int segmentIndex,
-            int passIndex, Bezier4x3 fullBezier, float tStart, float tEnd, Entity prefab, EntityArchetype archetype)
+            int passIndex, Bezier4x3 path, Entity prefab, EntityArchetype archetype)
         {
-            Bezier4x3 segBez = MathUtils.Cut(fullBezier, new float2(tStart, tEnd));
-
             // PathNode slots start at 32768 (MarkingSublanes lists every range): 512 per line,
             // 16 per segment, 4 per pass. Past 32 segments a line runs into the next line's
             // range, and past 64 lines the ushort wraps into vanilla slots, where a collision
@@ -268,7 +293,7 @@ namespace TrafficLanesMarkings.Systems.Emission
                     log.Warn($"segment-emission node#{node.Index}: line {lineIndex} segment {segmentIndex} exceeds PathNode slot capacity (max 64 lines × 32 segments per node) — sublane skipped");
                 return Entity.Null;
             }
-            Entity e = MarkingSublanes.Spawn(ecb, archetype, prefab, node, (ushort)slotBase, segBez);
+            Entity e = MarkingSublanes.Spawn(ecb, archetype, prefab, node, (ushort)slotBase, path);
             ecb.AddComponent(e, new TLMSegmentLink { node = node, lineIndex = lineIndex, segmentIndex = segmentIndex, passIndex = passIndex });
             return e;
         }

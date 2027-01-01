@@ -13,7 +13,9 @@ using Unity.Mathematics;
 using TrafficLanesMarkings.Components;
 using TrafficLanesMarkings.Geometry;
 using TrafficLanesMarkings.Systems.City;
+using TrafficLanesMarkings.Systems.Lanes;
 using TrafficLanesMarkings.Systems.Prefabs;
+using TrafficLanesMarkings.Systems.UI;
 using TrafficLanesMarkings.Utilities;
 using CarLane = Game.Net.CarLane;
 using SubLane = Game.Net.SubLane;
@@ -33,13 +35,18 @@ namespace TrafficLanesMarkings.Systems.Emission
     ///     marking prefab's position offset, from the lane's right corner to its left;
     ///   - a solid line from the second row of dots to the junction on every divider between
     ///     two incoming lanes, where lane changing inside the junction is banned as an
-    ///     exception to a city policy that allows it.
+    ///     exception to a city policy that allows it. Only while TLM builds the lanes: neither
+    ///     the policy nor the ban does anything otherwise.
     ///
     /// Items are worked out one frame after a junction is rebuilt (the lane flags then come
     /// from the rebuilt lanes) and whenever its marking settings or hand-drawn lines change; a
     /// hand-drawn line in the same place wins. They are painted with the line style clones,
     /// owned by the node and tagged <see cref="TLMAutoLink"/>, like hand-drawn lines, and never
     /// written to the node's saved buffers.
+    ///
+    /// The crosswalk patterns (<see cref="CrosswalkStyle"/>) are painted by the same means, but
+    /// they are the player's own choice: also on a manual junction, with the option off, and
+    /// under a hand-drawn line. See AutoMarkingSystem.Crosswalks.cs.
     ///
     /// Also: after a load, junctions that already carried hand-drawn markings are set to
     /// manual once, and untagged copies of automatic and fill sublanes the save brought back
@@ -65,6 +72,10 @@ namespace TrafficLanesMarkings.Systems.Emission
         private struct Item
         {
             public MarkingStyle style;
+            /// <summary>Not GamePaint: a piece of a crosswalk in this pattern,
+            /// <c>widthM</c> wide at its start and end; <c>style</c> does not count.</summary>
+            public CrosswalkStyle crosswalk;
+            public float2 widthM;
             public Bezier4x3 curve;
             public int Hash
             {
@@ -72,6 +83,8 @@ namespace TrafficLanesMarkings.Systems.Emission
                 {
                     var h = Fnv1a.Create();
                     h.Add((int)style);
+                    h.Add((int)crosswalk);
+                    h.Add((int)math.round(widthM.x * 100f)); h.Add((int)math.round(widthM.y * 100f));
                     h.Add((int)math.round(curve.a.x * 20f)); h.Add((int)math.round(curve.a.z * 20f));
                     h.Add((int)math.round(curve.d.x * 20f)); h.Add((int)math.round(curve.d.z * 20f));
                     h.Add((int)math.round((curve.a.y + curve.d.y) * 10f));
@@ -111,6 +124,7 @@ namespace TrafficLanesMarkings.Systems.Emission
         private PrefabSystem _prefabSystem;
         private EdgeLineCloneSystem _edgeLineSys;
         private CityConfigurationSystem _cityConfig;
+        private EnterBlockedSystem _enterBlocked;
 
         // Scratch, reused.
         private readonly List<(float f, float hw, bool incoming)> _capLanes = new List<(float, float, bool)>(16);
@@ -130,7 +144,9 @@ namespace TrafficLanesMarkings.Systems.Emission
             base.OnCreate();
             _prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
             _edgeLineSys = World.GetOrCreateSystemManaged<EdgeLineCloneSystem>();
+            CreateCrosswalks();
             _cityConfig = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
+            _enterBlocked = World.GetOrCreateSystemManaged<EnterBlockedSystem>();
 
             var notTempDeleted = new[] { ComponentType.ReadOnly<Temp>(), ComponentType.ReadOnly<Deleted>() };
             _junctions = GetEntityQuery(new EntityQueryDesc
@@ -222,6 +238,7 @@ namespace TrafficLanesMarkings.Systems.Emission
                 MigrateHandDrawnJunctions();
                 SweepUntaggedCopies();
                 if (on) QueueAll();
+                QueueCrosswalks();
                 _lastOn = on;
                 _lastParkingFollow = ParkingLinesFollowBans;
             }
@@ -231,7 +248,7 @@ namespace TrafficLanesMarkings.Systems.Emission
                 _lastOn = on;
                 log.Info($"auto-markings: {(on ? "on" : "off")}");
                 if (on) QueueAll();
-                else { _items.Clear(); _dirty.Clear(); }
+                else { _items.Clear(); _dirty.Clear(); QueueCrosswalks(); }
                 _diffPending = true;
             }
 
@@ -245,7 +262,7 @@ namespace TrafficLanesMarkings.Systems.Emission
             }
 
             WatchParkingBans();
-            if (on)
+            if (on || _items.Count > 0 || AnyCrosswalkSettings)
             {
                 QueueChanged();
                 ProcessDirty();
@@ -411,14 +428,28 @@ namespace TrafficLanesMarkings.Systems.Emission
         private bool Compute(Entity node, List<Item> items)
         {
             if (EntityManager.HasComponent<Temp>(node)) return true;
-            if (EntityManager.HasComponent<MarkingNodeSettings>(node)
-                && EntityManager.GetComponentData<MarkingNodeSettings>(node).autoMode == MarkingAutoMode.Manual)
-                return true;
+            bool fromRules = GlobalOn
+                && !(EntityManager.HasComponent<MarkingNodeSettings>(node)
+                    && EntityManager.GetComponentData<MarkingNodeSettings>(node).autoMode == MarkingAutoMode.Manual);
+            bool crosswalks = EntityManager.HasBuffer<MarkingApproach>(node);
+            if (!fromRules && !crosswalks) return true;
             var connected = EntityManager.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
-            if (connected.Length < 2) return true;
+            if (connected.Length < 2) fromRules = false;
+            if (!fromRules && !crosswalks) return true;
             for (int i = 0; i < connected.Length; i++)
                 if (MarkingEndpointExtractor.IsEdgeAliveButUnready(EntityManager, connected[i].m_Edge)) return false;
 
+            if (fromRules) AddFromRules(node, items);
+            if (crosswalks) AddCrosswalks(node, items);
+            if (items.Count > kMaxItems) items.RemoveRange(kMaxItems, items.Count - kMaxItems);
+            return true;
+        }
+
+        /// <summary>The junction's markings from its traffic rules, without those a hand-drawn
+        /// line covers. Its roads have geometry.</summary>
+        private void AddFromRules(Entity node, List<Item> items)
+        {
+            var connected = EntityManager.GetBuffer<ConnectedEdge>(node, isReadOnly: true);
             CollectHandDrawn(node);
             for (int i = 0; i < connected.Length; i++)
                 AddHandDrawn(connected[i].m_Edge);
@@ -427,6 +458,7 @@ namespace TrafficLanesMarkings.Systems.Emission
             float3 yieldOffset = PositionOffset(MarkingStyle.SharkTeeth, isNA);
             bool laneChangeLines = CitySettingsSystem.IsOn(Feature.JunctionRestrictions)
                 && CitySettingsSystem.IsSet(PolicyId.LaneChange)
+                && TLMUISystem.TlmBuildsLanes()
                 && EntityManager.HasBuffer<JunctionRule>(node)
                 && JunctionRuleUtils.IsJunction(EntityManager, node);
             List<MarkingEndpoint> dots = null;
@@ -455,8 +487,6 @@ namespace TrafficLanesMarkings.Systems.Emission
             // A hand-drawn line in the same place wins.
             for (int i = items.Count - 1; i >= 0; i--)
                 if (CoveredByHandDrawn(items[i].curve)) items.RemoveAt(i);
-            if (items.Count > kMaxItems) items.RemoveRange(kMaxItems, items.Count - kMaxItems);
-            return true;
         }
 
         private float3 PositionOffset(MarkingStyle style, bool isNA)
@@ -474,7 +504,12 @@ namespace TrafficLanesMarkings.Systems.Emission
         /// TrafficLights or LevelCrossing, resp. Yield). Level crossings are left to the game.
         /// Placed as the game places its own: on the node-side cap, moved by the marking's
         /// position offset, from the lane's right corner to its left; neighbouring lanes are
-        /// joined into one line as the game joins its crossing lanes (AddCrossingLane).</summary>
+        /// joined into one line as the game joins its crossing lanes (AddCrossingLane).
+        /// A center turn lane, driven both ways between one-way lanes, comes in at either end;
+        /// the game notes on a lane only what waits at the end it is drawn towards, so it stops
+        /// and yields where the lanes beside it do.
+        /// The flags are read through EnterBlockedSystem, which takes Yield off the lanes of a road
+        /// that may enter a blocked junction; the road still yields.</summary>
         private void AddCrossings(Entity edge, bool atStart, float3 stopOffset, float3 yieldOffset, List<Item> items)
         {
             var geom = EntityManager.GetComponentData<EdgeGeometry>(edge);
@@ -485,6 +520,9 @@ namespace TrafficLanesMarkings.Systems.Emission
                 : new Line3(geom.m_End.m_Left.d, geom.m_End.m_Right.d);
             float2 capNormal = MathUtils.Right(math.normalizesafe(cap.b.xz - cap.a.xz));
             float nodeDelta = atStart ? 0f : 1f;
+            // Stretch and twist (Junction Shape) move the sides of the lanes with the road.
+            var section = atStart ? RoadEndSection.At(geom.m_Start, 0f) : RoadEndSection.At(geom.m_End, 1f);
+            bool reshaped = MarkingEdgeLineExtractor.TryGetWidth(EntityManager, edge, out float typeWidth) && !section.IsPlain(typeWidth);
 
             for (int kind = 0; kind < 2; kind++)
             {
@@ -496,13 +534,18 @@ namespace TrafficLanesMarkings.Systems.Emission
 
                 _crossings.Clear();
                 var subLanes = EntityManager.GetBuffer<SubLane>(edge, isReadOnly: true);
+                bool oneWayBeside = TryGetIncomingFlags(subLanes, nodeDelta, out var besideFlags);
                 for (int i = 0; i < subLanes.Length; i++)
                 {
                     Entity lane = subLanes[i].m_SubLane;
                     if (!EntityManager.HasComponent<CarLane>(lane) || !EntityManager.HasComponent<EdgeLane>(lane)) continue;
                     if (EntityManager.HasComponent<MasterLane>(lane) || EntityManager.HasComponent<Game.Net.SecondaryLane>(lane)) continue;
-                    if (EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta.y != nodeDelta) continue;
-                    var flags = EntityManager.GetComponentData<CarLane>(lane).m_Flags;
+                    var flags = _enterBlocked.FlagsOf(lane);
+                    var delta = EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta;
+                    bool turnLane = oneWayBeside && (flags & CarLaneFlags.Twoway) != 0;
+                    bool towardsNode = delta.y == nodeDelta;
+                    if (!towardsNode && !(turnLane && delta.x == nodeDelta)) continue;
+                    if (turnLane) flags = besideFlags;
                     if ((flags & CarLaneFlags.LevelCrossing) != 0) continue;
                     bool wants = stop
                         ? (flags & (CarLaneFlags.Stop | CarLaneFlags.TrafficLights)) != 0
@@ -512,11 +555,17 @@ namespace TrafficLanesMarkings.Systems.Emission
                     if (GameHostsCrossing(prefab, stop ? SecondaryNetLaneFlags.RequireStop : SecondaryNetLaneFlags.RequireYield)) continue;
 
                     var curve = EntityManager.GetComponentData<Curve>(lane).m_Bezier;
+                    if (!towardsNode) curve = MathUtils.Invert(curve);
                     float width = EntityManager.HasComponent<NetLaneData>(prefab) ? EntityManager.GetComponentData<NetLaneData>(prefab).m_Width : 3f;
                     float2 tangent = math.normalizesafe(MathUtils.EndTangent(curve).xz);
                     float3 left = curve.d, right = curve.d;
                     left.xz += MathUtils.Left(tangent) * (width * 0.5f);
                     right.xz += MathUtils.Right(tangent) * (width * 0.5f);
+                    if (reshaped)
+                    {
+                        left = section.Fit(curve.d, left, typeWidth);
+                        right = section.Fit(curve.d, right, typeWidth);
+                    }
                     if (!MathUtils.Intersect(line.xz, new Line2(right.xz, right.xz + tangent), out float2 tr)) continue;
                     if (!MathUtils.Intersect(line.xz, new Line2(left.xz, left.xz + tangent), out float2 tl)) continue;
                     JoinCrossing(MathUtils.Position(line, tr.x), MathUtils.Position(line, tl.x), tangent);
@@ -530,6 +579,25 @@ namespace TrafficLanesMarkings.Systems.Emission
                     });
                 }
             }
+        }
+
+        /// <summary>The flags of the one-way car lanes that lead into the node at
+        /// <paramref name="nodeDelta"/>, together; false when there is none.</summary>
+        private bool TryGetIncomingFlags(DynamicBuffer<SubLane> subLanes, float nodeDelta, out CarLaneFlags flags)
+        {
+            flags = default;
+            bool any = false;
+            for (int i = 0; i < subLanes.Length; i++)
+            {
+                Entity lane = subLanes[i].m_SubLane;
+                if (!EntityManager.HasComponent<CarLane>(lane) || !EntityManager.HasComponent<EdgeLane>(lane)) continue;
+                if (EntityManager.HasComponent<MasterLane>(lane) || EntityManager.HasComponent<Game.Net.SecondaryLane>(lane)) continue;
+                var laneFlags = _enterBlocked.FlagsOf(lane);
+                if ((laneFlags & CarLaneFlags.Twoway) != 0 || EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta.y != nodeDelta) continue;
+                flags |= laneFlags;
+                any = true;
+            }
+            return any;
         }
 
         /// <summary>The game's AddCrossingLane: a piece that starts or ends within 1 m of
@@ -571,7 +639,8 @@ namespace TrafficLanesMarkings.Systems.Emission
             float3 right = atStart ? geom.m_Start.m_Right.a : geom.m_End.m_Right.d;
             float2 span = (right - left).xz;
             float spanLen = math.length(span);
-            if (spanLen < 0.5f) return;
+            // A lane takes the same share of the road at any width (Junction Shape, stretch).
+            if (spanLen < 0.01f || !MarkingEdgeLineExtractor.TryGetWidth(EntityManager, edge, out float typeWidth)) return;
             float nodeDelta = atStart ? 0f : 1f;
 
             _capLanes.Clear();
@@ -584,11 +653,13 @@ namespace TrafficLanesMarkings.Systems.Emission
                 var delta = EntityManager.GetComponentData<EdgeLane>(lane).m_EdgeDelta;
                 bool incoming = delta.y == nodeDelta;
                 if (!incoming && delta.x != nodeDelta) continue;
+                // A center turn lane has its own lines on both sides.
+                if ((EntityManager.GetComponentData<CarLane>(lane).m_Flags & CarLaneFlags.Twoway) != 0) continue;
                 var curve = EntityManager.GetComponentData<Curve>(lane).m_Bezier;
                 float3 p = incoming ? curve.d : curve.a;
                 Entity prefab = EntityManager.GetComponentData<PrefabRef>(lane).m_Prefab;
                 float width = EntityManager.HasComponent<NetLaneData>(prefab) ? EntityManager.GetComponentData<NetLaneData>(prefab).m_Width : 3f;
-                _capLanes.Add((math.dot((p - left).xz, span) / (spanLen * spanLen), width * 0.5f / spanLen, incoming));
+                _capLanes.Add((math.dot((p - left).xz, span) / (spanLen * spanLen), width * 0.5f / typeWidth, incoming));
             }
             _capLanes.Sort((a, b) => a.f.CompareTo(b.f));
 
@@ -598,11 +669,11 @@ namespace TrafficLanesMarkings.Systems.Emission
                 var b = _capLanes[i + 1];
                 if (!a.incoming || !b.incoming) continue;
                 float edgeA = a.f + a.hw, edgeB = b.f - b.hw;
-                if ((edgeB - edgeA) * spanLen > kTouchingLanesM) continue;
+                if ((edgeB - edgeA) * typeWidth > kTouchingLanesM) continue;
                 float boundary = (edgeA + edgeB) * 0.5f;
 
                 int best = -1;
-                float bestDist = kTouchingLanesM / spanLen;
+                float bestDist = kTouchingLanesM / typeWidth;
                 for (int d = 0; d < dots.Count; d++)
                 {
                     if (dots[d].edge != edge || dots[d].gapIndex >= 1000) continue;
@@ -645,6 +716,8 @@ namespace TrafficLanesMarkings.Systems.Emission
             {
                 var seg = segs[s];
                 if (!seg.visible || seg.lineIndex < 0 || seg.lineIndex >= lines.Length) continue;
+                // Objects are no paint an automatic line would lie on.
+                if (((MarkingStyle)seg.style).IsObjects()) continue;
                 if (!(curves[seg.lineIndex] is Bezier4x3 full)) continue;
                 _handDrawn.Add(MathUtils.Cut(full, new float2(seg.tStart, seg.tEnd)));
             }
@@ -745,13 +818,20 @@ namespace TrafficLanesMarkings.Systems.Emission
                     {
                         var (node, index, bank) = entry.Key;
                         var item = entry.Value.item;
-                        if (!prefabByStyle.TryGetValue(item.style, out var pair))
+                        (Entity prefab, EntityArchetype arch) pair;
+                        if (item.crosswalk != CrosswalkStyle.GamePaint)
+                        {
+                            // Not ready yet: again in the next frame.
+                            if (!_crosswalkClones.TryResolve(item.crosswalk, isNA, out pair)) { _diffPending = true; continue; }
+                        }
+                        else if (!prefabByStyle.TryGetValue(item.style, out pair))
                         {
                             if (!MarkingSublanes.TryResolveStylePrefab(EntityManager, _edgeLineSys, item.style, isNA, out pair)) pair = solidPair;
                             prefabByStyle[item.style] = pair;
                         }
                         int slot = MarkingSublanes.kAutoSlotBase + bank * kSlotsPerBank + index * 3;
                         Entity e = MarkingSublanes.Spawn(ecb, pair.arch, pair.prefab, node, (ushort)slot, item.curve);
+                        if (item.crosswalk != CrosswalkStyle.GamePaint) SetCrosswalkWidth(ecb, e, item.widthM);
                         ecb.AddComponent(e, new TLMAutoLink { node = node, itemIndex = index, bank = bank, hash = entry.Value.hash });
                         created++;
                     }
